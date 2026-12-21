@@ -1,44 +1,56 @@
 # Build report: deploy `feat/u4-u2-callback-report-v2` as a preview
 
-Date: 2026-12-21. Result: **not deployed. Blocked on the machine's AWS setup.** Nothing in AWS was touched: no preview, no production, no database, no migration.
+Date: 2026-12-21 (second attempt). Result: **not deployed. Blocked on two things only Ahmed can provide.** Nothing in AWS was touched: no preview, no production, no database, no migration, no sign-in.
+
+## Correction to the first attempt
+
+The first attempt said the AWS CLI was not installed. **That was wrong.** It ran in a plain shell with a minimal PATH. In a login shell (`zsh -l`) the CLI is there: `/usr/local/bin/aws`, `aws-cli/2.34.27`. The two blockers below are real.
 
 ## Preview URL
 
-None new. The old preview from 11 Dec, https://preview-u2ip--missed-sales.amplify.app, still returns 200, and so does https://missed-sales.amplify.app. Both still serve the older build, not this branch.
+None new. https://preview-u2ip--missed-sales.amplify.app (from 11 Dec) and https://missed-sales.amplify.app both return 200, and both still serve the older build (`/demo` has no callback form).
 
-## What was checked
+## What is still blocked
 
-- Branch: `feat/u4-u2-callback-report-v2` (checked with `git branch --show-current`).
-- **The AWS CLI is not installed on this MacBook.** `aws` is not on the PATH, and there is no copy in `/usr/local/aws-cli`, `~/aws-cli`, `~/.local` or Homebrew. So the problem is bigger than the missing `aws amplifygen3` extension the build log mentions: the CLI itself is missing.
-- **The `amplify` profile is missing.** `~/.aws/config` and `~/.aws/credentials` hold only `default`, `mfa`, `root-acc` and `root-acc-mfa`, all set to `us-east-2`. No profile points at the Amplify project in eu-north-1. No credential values were read, copied or stored.
-- The repo doesn't say where the working setup lives. `docs/build-log.md` (11 Dec) records the switch to the `amplify` profile and `aws amplifygen3 deploy`, but not where that profile came from. This MacBook has no CLI, so the 11 Dec deploy most likely ran from another machine or shell. There are no saved agent notes for this project either.
-- The repo still links to the project: `amplify.local.json` (git-ignored) names the project `missed-sales-2d980d`, and `amplify.jsonc` holds the build settings (`npm ci`, `@aws-amplifygen3/adapter-nextjs`, output `.amplify`). The tool did not write any deploy config, so there is nothing extra to commit.
+1. **The `aws amplifygen3` extension is not installed.** `aws amplifygen3 help` gives `Found invalid choice 'amplifygen3'`. The repo doesn't say how it is installed. It isn't in the project's npm packages (`node_modules/@aws-amplifygen3/` has only `auth-js`, `backend-client-js`, `db-js` and `postgrest-js`, none with a CLI), and public docs don't mention it (it is pre-release). The `aws-amplify` agent skill that the build log says was loaded from `~/.claude/skills/aws-amplify` on 9 Dec **is no longer on this Mac**. That skill came with the Gen 3 toolchain, and it is what tells the agent how to set up the extension. The AWS documentation tools (`aws___search_documentation`) that CLAUDE.md points to aren't connected in this session either.
+2. **The `amplify` profile is missing.** `aws configure list-profiles` lists only `default`, `mfa`, `root-acc` and `root-acc-mfa`, all in `us-east-2`. Creating the profile needs a browser sign-in to the project that holds `missed-sales-2d980d`. The agent didn't do this, per the brief. No credential values were read or copied.
+
+Without the profile, the agent can't even read whether `preview` has its own database. So it never got to the stop-or-go check below.
 
 ## Migration and schema reload
 
-**Not applied.** Two things are still unknown and need a working sign-in to answer:
+**Not applied.** Still unknown:
 
-1. **Does the preview environment have its own database, or does it share production's?** `amplify.jsonc` declares only `env.production`. The repo can't tell whether `preview` gets a separate database. Under the brief, if they share one, the callbacks migration must not be applied. Stop and report.
-2. **Which migrations the preview database already has.** The 11 Dec deploy applied 3. This branch has 6 (`…22100000_merge_and_starter_items.sql` and `…23100000_callbacks.sql` are new since then; `…14100000_team_stock_undo.sql` may be too). The first deploy applied migrations itself, so `aws amplifygen3 deploy` will probably apply every pending migration, callbacks included, as part of the deploy. The build log says `migration apply` reloads the PostgREST schema itself. So answer question 1 **before** deploying, not after.
+1. **Does `preview` have its own database, or share production's?** `amplify.jsonc` declares only `env.production`. If they share one, the callbacks migration must not be applied: stop and report.
+2. **Which migrations the preview database has.** The 11 Dec deploy applied 3. This branch has 6. The new ones are `20261222100000_merge_and_starter_items.sql` and `20261223100000_callbacks.sql`, and possibly `20261214100000_team_stock_undo.sql`. The deploy probably applies pending migrations itself, so check question 1 **before** deploying.
 
 ## Verify
 
-Not run. There is no new preview to check: sample café, counter tap, callback form and the owner's week at 360 px are all still to do.
+Not run: there is no new preview. Still to check: the URL returns 200, the sample café loads, a counter tap records, the callback form submits, and the owner's week loads (at 360 px and on desktop).
 
 ## What Ahmed needs to do
 
-1. **Install the AWS CLI v2** on this Mac (the official macOS installer, or `brew install awscli`), then add the Amplify Gen 3 commands (`aws amplifygen3`). Check with `aws amplifygen3 help`.
-2. **Sign in to the project that holds `missed-sales-2d980d`** (the one the old `amplify` profile pointed at, eu-north-1) and save it as profile `amplify`. For example: `aws configure sso --profile amplify` or `aws login --profile amplify`, depending on how that project signs in, then set `region = eu-north-1`. This is a browser step only Ahmed can do.
-3. Confirm with `aws sts get-caller-identity --profile amplify` and `aws freetier get-account-plan-state --profile amplify` (should still say `FREE`).
-4. Tell the agent it can continue. The next run will:
+1. **Reinstall the `aws-amplify` skill and the `aws amplifygen3` extension** from wherever you got them on 9–11 Dec (the Gen 3 preview/hackathon onboarding material). Put the skill back at `~/.claude/skills/aws-amplify`. Check with `aws amplifygen3 help` in a terminal.
+2. **Sign in and create the `amplify` profile** for the project that holds `missed-sales-2d980d`, in eu-north-1. For example, `aws login --profile amplify` (this CLI version has `aws login`) or `aws configure sso --profile amplify`, whichever that project uses. Then make sure `~/.aws/config` has `region = eu-north-1` under `[profile amplify]`.
+3. Check:
+   ```
+   aws sts get-caller-identity --profile amplify
+   aws freetier get-account-plan-state --profile amplify   # expect FREE
+   ```
+4. Tell the agent to continue. The next run will:
    - find out whether `preview` has its own database. If it shares production's, stop and report.
    - list the migrations already applied on the preview database.
    - run `aws amplifygen3 deploy --profile amplify` (preview, the default environment), with no production flag.
-   - if the callbacks migration wasn't applied by the deploy, apply it to the preview database only, then run `notify pgrst, 'reload schema'`, and check that `/rest/callbacks` doesn't return PGRST205.
-   - check the four points above and fill in this report.
+   - if the deploy didn't apply the callbacks migration, apply it to the preview database only, run `notify pgrst, 'reload schema'`, and check that `/rest/callbacks` doesn't return PGRST205.
+   - check the five points above and fill in this report.
 
-## Still open (unchanged, out of scope here)
+## Deploy config
 
-- Bedrock is not connected (non-AI fallback for grouping and the briefing).
+The agent wrote nothing. `amplify.jsonc` is unchanged, and `amplify.local.json` (git-ignored) still names `missed-sales-2d980d`.
+
+## Still open (out of scope here)
+
+- Bedrock is not connected (grouping and the briefing use the non-AI fallback).
 - Which client-address header Amplify Hosting sends (for rate limits): check on the new preview.
 - Pricing-line conflict and demo video.
+- A stray untracked file `200` (13 bytes, 12 Dec) is in the repo root. The agent left it alone.
