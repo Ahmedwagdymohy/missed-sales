@@ -1,0 +1,20 @@
+/* The language switch: a small pill segmented control on the ledger tokens. */
+.lang-switch {
+  display: inline-flex; align-items: center; gap: 2px; flex: none; max-width: 100%;
+  padding: 2px; border: 1px solid var(--border); border-radius: 999px; background: var(--raised);
+}
+.lang-switch button {
+  height: 26px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--muted); font-size: var(--fs-small); font-weight: 500; line-height: 1; white-space: nowrap;
+  cursor: pointer; touch-action: manipulation;
+  transition: background var(--t-hover), color var(--t-hover), transform var(--t-press) var(--ease-out);
+}
+.lang-switch button:hover { color: var(--text); }
+.lang-switch button:active { transform: scale(0.97); }
+.lang-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(10, 10, 10, 0.08); }
+.lang-switch button:focus-visible { outline: 2px solid var(--hue); outline-offset: 1px; border-radius: 999px; }
+.lang-switch button[lang="ar"] { font-size: 13px; }
+
+@media (pointer: coarse) {
+  .lang-switch button { height: 32px; padding: 0 12px; }
+}

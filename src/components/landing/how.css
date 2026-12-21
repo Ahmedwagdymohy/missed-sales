@@ -1,0 +1,88 @@
+/* "How it works" in motion: the scroll-linked progress rail, and the counter mock's states easing into
+   one another instead of swapping. Transform and opacity only. This file loads before landing.css, so
+   every rule is scoped under .how or .how-stage to win on specificity. */
+
+/* ---------- progress rail (desktop) ---------- */
+.how .how-steps { position: relative; }
+.how .how-track { --how-gutter: 36px; position: relative; padding-left: var(--how-gutter); }
+.how .how-rail {
+  position: absolute; left: 4px; top: 0; bottom: 0; width: 2px;
+  background: var(--border); border-radius: 1px; overflow: hidden; pointer-events: none;
+}
+.how .how-rail-fill {
+  position: absolute; inset: 0; background: var(--hue);
+  transform-origin: top center; transform: scaleY(var(--how-p, 0)); will-change: transform;
+}
+.how .how-line { position: relative; }
+.how .how-dot {
+  position: absolute; left: calc(-1 * var(--how-gutter)); top: calc(0.6em - 5px);
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--ground); box-shadow: inset 0 0 0 2px var(--control);
+  pointer-events: none;
+}
+.how .how-dot::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--hue);
+  opacity: 0; transform: scale(0.4);
+  transition: opacity 320ms var(--ease-out), transform 480ms var(--ease-out);
+}
+.how .how-dot.is-reached::after { opacity: 1; transform: none; }
+
+/* ---------- progress bar (phone) ---------- */
+.how-stage .how-bar {
+  display: none; position: absolute; left: 0; right: 0; top: 0; height: 3px; z-index: 1;
+  background: rgb(255 255 255 / 0.14); overflow: hidden; pointer-events: none;
+}
+.how-stage .how-bar-fill {
+  position: absolute; inset: 0; background: rgb(255 255 255 / 0.85);
+  transform-origin: left center; transform: scaleX(var(--how-p, 0)); will-change: transform;
+}
+
+/* ---------- state 0 → 1: the press, the result rising, the joined words ---------- */
+.how-stage .fragment-record.is-done { animation: how-press 360ms var(--ease-out); }
+@keyframes how-press { 0% { transform: none; } 35% { transform: scale(0.97); } 100% { transform: none; } }
+
+.how-stage .fragment-result,
+.how-stage .fragment-week {
+  opacity: 0.35; transform: translateY(12px);
+  transition: opacity 420ms var(--ease-out), transform 560ms var(--ease-out);
+}
+.how-stage .fragment-result.is-on,
+.how-stage .fragment-week.is-on { opacity: 1; transform: none; }
+
+/* The label and its chips share one wrapping row, so the card grows by as little as possible. */
+.how-stage .how-joined { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 2px 0; }
+.how-stage .how-chips { display: contents; }
+.how-stage .how-chip {
+  display: inline-block; padding: 2px 9px; border-radius: 999px;
+  background: var(--surface); color: #123f80; box-shadow: inset 0 0 0 1px rgb(29 95 191 / 0.28);
+  font-size: 12px; line-height: 18px; white-space: nowrap;
+  opacity: 0; transform: scale(0.9);
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+}
+.how-stage .fragment-result.is-on .how-chip {
+  opacity: 1; transform: none;
+  transition-duration: 360ms, 480ms;
+  transition-delay: calc(var(--i, 0) * 70ms + 160ms);
+}
+
+/* ---------- state 2: the week's total ---------- */
+.how-stage .how-week-total { display: inline-block; text-align: left; font-variant-numeric: tabular-nums; }
+
+/* ---------- reduced motion: final states, no press, pops or rises. The rail still tracks position. ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .how-stage .fragment-record.is-done { animation: none; }
+  .how-stage .fragment-result,
+  .how-stage .fragment-week,
+  .how-stage .how-chip,
+  .how .how-dot::after { transition: none; }
+  .how-stage .fragment-result,
+  .how-stage .fragment-week { transform: none; }
+  .how-stage .how-chip { opacity: 1; transform: none; }
+}
+
+/* ---------- phone: the rail and dots give way to a bar across the sticky stage ---------- */
+@media (max-width: 720px) {
+  .how .how-track { padding-left: 0; }
+  .how .how-rail, .how .how-dot { display: none; }
+  .how-stage .how-bar { display: block; }
+}

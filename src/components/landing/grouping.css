@@ -1,0 +1,101 @@
+/* The collapse scene: twelve asks fall into three item cards as the visitor scrolls.
+   Static first: without .is-live (no JavaScript, reduced motion) the cards show grouped at normal height.
+   Live: the section is tall, the stage sticks, and each chip moves by its own --cp (0..1), the only per-frame write. */
+
+.grouping { position: relative; background: var(--ground); }
+.grouping-stage {
+  position: relative; overflow: hidden; background: var(--ground);
+  display: grid; grid-template-rows: auto minmax(0, 1fr); gap: clamp(20px, 3.5vh, 40px);
+  padding: clamp(56px, 10vh, 112px) var(--m, 40px) clamp(24px, 5vh, 48px);
+}
+
+/* ---------- copy ---------- */
+.grouping-head { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--g, 24px); align-items: end; }
+.grouping-head h2 { grid-column: 1 / 7; max-width: 16ch; }
+.grouping .grouping-copy { grid-column: 8 / 13; max-width: 44ch; color: var(--muted); }
+
+/* ---------- the visual part: field over cards ---------- */
+.grouping-visual { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 24px; min-height: 0; }
+.grouping-field { position: relative; display: none; min-height: 0; }
+/* The field paints above the cards, so chips stay visible as they land in their slots. */
+.grouping.is-live .grouping-field { display: block; z-index: 2; }
+
+.grouping-chip {
+  --cp: 0; --dx: 0px; --dy: 0px; --r0: 0; --s1: 0.8;
+  position: absolute; left: calc(var(--x0) * 1%); top: calc(var(--y0) * 1%);
+  display: inline-flex; align-items: center; height: 38px; padding: 0 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+  font-size: 18px; line-height: 22px; font-weight: 500; letter-spacing: -0.01em; color: var(--text); white-space: nowrap;
+  transform-origin: center;
+  transform:
+    translate(-50%, -50%)
+    translate(calc(var(--dx) * var(--cp)), calc(var(--dy) * var(--cp)))
+    rotate(calc(var(--r0) * (1 - var(--cp)) * 1deg))
+    scale(calc(1 - (1 - var(--s1)) * var(--cp)));
+  will-change: transform;
+}
+/* Lifted while scattered; the shadow fades as the chip lands. */
+.grouping-chip::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 14px 28px -12px rgba(10, 10, 10, 0.22), 0 2px 6px rgba(10, 10, 10, 0.06);
+  opacity: calc(1 - var(--cp));
+}
+.grouping-chip [lang="ar"] { font-family: var(--font-arabic), var(--font); font-size: 1.1em; letter-spacing: 0; }
+.grouping-chip [lang="hi"], .grouping-slot [lang="hi"] { font-family: var(--font), "Kohinoor Devanagari", "Noto Sans Devanagari", system-ui, sans-serif; letter-spacing: 0; }
+
+/* ---------- the cards ---------- */
+.grouping-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.grouping-card {
+  position: relative; display: grid; gap: 12px; min-width: 0;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card, 8px); padding: 18px 18px 14px;
+}
+/* A hue ring that fades in once all four asks are in. */
+.grouping-card::after {
+  content: ""; position: absolute; inset: -1px; border: 1px solid var(--hue); border-radius: inherit; pointer-events: none;
+  opacity: 0; transition: opacity 400ms var(--ease-out);
+}
+.grouping-card.is-full::after { opacity: 1; }
+.grouping-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; min-width: 0; }
+.grouping-card-item { font-size: 16px; line-height: 22px; font-weight: 600; min-width: 0; }
+.grouping-count { flex: none; color: var(--muted); font-size: 13px; line-height: 18px; white-space: nowrap; }
+.grouping-count-n { color: var(--hue); font-size: 28px; line-height: 32px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.grouping-meter { display: block; height: 3px; border-radius: 2px; background: var(--rule); overflow: hidden; }
+.grouping-meter > span { display: block; height: 100%; background: var(--hue); transform-origin: left center; transition: transform 360ms var(--ease-out); }
+
+.grouping-slots { display: grid; grid-auto-rows: 30px; gap: 4px; }
+.grouping-slot { position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; border-radius: 999px; }
+.grouping-slot-said {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 15px; line-height: 20px; font-weight: 500; color: var(--text);
+}
+/* Live: the slots are empty sockets the chips land in. */
+.grouping.is-live .grouping-slot { background: var(--ground); }
+.grouping.is-live .grouping-slot-said { visibility: hidden; }
+
+/* ---------- live: tall section, sticky stage ---------- */
+.grouping.is-live { height: 260vh; }
+.grouping.is-live .grouping-stage { position: sticky; top: 0; height: 100svh; }
+
+/* ---------- tablet and phone ---------- */
+@media (max-width: 1000px) {
+  .grouping-head h2 { grid-column: 1 / 8; }
+  .grouping .grouping-copy { grid-column: 8 / 13; }
+}
+@media (max-width: 720px) {
+  .grouping.is-live { height: 220vh; }
+  .grouping-stage { padding: 48px 12px 16px; gap: 16px; }
+  .grouping-head { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 10px; padding: 0 8px; }
+  .grouping-head h2, .grouping .grouping-copy { grid-column: 1 / -1; }
+  .grouping .grouping-copy { font-size: 15px; line-height: 1.45; }
+  .grouping-visual { gap: 14px; }
+  .grouping-field { margin-inline: 24px; }
+  .grouping-chip { height: 30px; padding: 0 10px; font-size: 14px; line-height: 18px; letter-spacing: 0; }
+  .grouping-cards { gap: 6px; }
+  .grouping-card { padding: 10px 6px 8px; gap: 8px; }
+  .grouping-card-head { flex-direction: column; align-items: center; gap: 0; text-align: center; }
+  .grouping-card-item { font-size: 12px; line-height: 16px; }
+  .grouping-count { font-size: 11px; line-height: 14px; }
+  .grouping-count-n { font-size: 20px; line-height: 24px; }
+  .grouping-slots { grid-auto-rows: 24px; gap: 2px; }
+  .grouping-slot-said { font-size: 12px; line-height: 16px; }
+}

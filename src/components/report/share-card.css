@@ -1,0 +1,18 @@
+/* "Share this week" in the report's title actions. Three actions do not fit one row at 360px, so the row may wrap. */
+
+.title-actions { flex-wrap: wrap; justify-content: flex-end; }
+.share-week svg { flex: none; }
+.share-week[aria-busy="true"] { cursor: progress; }
+
+/* The note takes its own line under the buttons without widening the row. */
+.share-note { order: 1; width: 0; min-width: 100%; flex: none; text-align: end; color: var(--muted); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.share-note.is-error { color: var(--negative); }
+.share-note[hidden] { display: none; }
+
+@media (max-width: 1100px) {
+  .title-actions { justify-content: flex-start; }
+  .share-note { text-align: start; }
+}
+@media (max-width: 720px) {
+  .title-actions > .share-note { grid-column: 1 / -1; width: auto; min-width: 0; height: auto; text-align: start; }
+}

@@ -1,0 +1,26 @@
+/* ---------- closing: the week's figure ----------
+   Loaded before landing.css, so every rule is scoped under .closing to win over `.landing p`
+   and `.closing-copy p`. */
+.closing .closing-figure {
+  position: relative; margin: 0 0 4px; max-width: 100%; min-height: 1em;
+  font-size: clamp(48px, 15vw, 120px); line-height: 1; font-weight: 700; letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums; white-space: nowrap; color: #fff;
+}
+.closing .closing-figure-value { display: inline-flex; align-items: baseline; gap: 0.12em; }
+/* The currency sits small, its cap height lined up with the figure's. Relative offset only: no layout effect. */
+.closing .closing-figure-unit { position: relative; top: -1.05em; font-size: 0.4em; font-weight: 500; letter-spacing: 0.02em; opacity: 0.78; }
+.closing .closing-figure-num { display: inline-block; text-align: left; }
+.closing .closing-note { max-width: 36ch; margin-top: 8px; font-size: 18px; line-height: 1.45; color: rgba(255, 255, 255, 0.86); }
+
+/* Beside the dialog on desktop the copy column is half the page, so the figure scales by that column. */
+@media (min-width: 1001px) {
+  .closing .closing-figure { font-size: clamp(48px, 8.5vw, 120px); }
+}
+@media (max-width: 720px) {
+  .closing .closing-note { font-size: 16px; }
+}
+
+/* The submit button keeps its full dialog width inside the magnetic wrapper. */
+.closing-dialog .magnetic { display: flex; }
+.closing-dialog .magnetic > .button { width: 100%; }
+

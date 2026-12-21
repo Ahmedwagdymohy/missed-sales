@@ -1,0 +1,22 @@
+.qr-layout { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: var(--gap); align-items: start; }
+.qr-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 32px; display: grid; gap: 16px; justify-items: center; text-align: center; }
+.qr-shop { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.qr-ask { display: grid; gap: 4px; font-size: 16px; }
+.qr-ask .ar { font-size: 18px; color: var(--muted); }
+.qr-code { width: min(280px, 100%); }
+.qr-code svg { width: 100%; height: auto; }
+.qr-url { color: var(--muted); font-size: 12px; word-break: break-all; }
+.qr-notes { display: grid; gap: 14px; }
+.qr-notes h2 { font-size: 16px; }
+.qr-steps { display: grid; gap: 10px; padding-inline-start: 18px; font-size: 15px; line-height: 22px; }
+.qr-notes .button { justify-self: start; }
+
+@media (max-width: 900px) {
+  .qr-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media print {
+  .sidebar, .mobile-bar, .no-print, .sign-out { display: none !important; }
+  .app { display: block; }
+  .canvas { padding: 0; }
+  .qr-card { border: 0; margin: 40px auto; }
+}

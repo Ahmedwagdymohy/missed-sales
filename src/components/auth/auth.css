@@ -1,0 +1,13 @@
+.auth-page { min-height: 100svh; padding: 24px 16px 48px; }
+.auth-column { max-width: 440px; margin: 0 auto; display: grid; gap: 16px; }
+.auth-title { font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; margin-top: 24px; }
+.auth-lead { font-size: 16px; line-height: 24px; }
+.auth-form { display: grid; gap: 16px; margin-top: 8px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); }
+.auth-form .input { height: 44px; }
+.field-pair { display: grid; grid-template-columns: 1fr minmax(180px, 220px); gap: 12px; }
+@media (max-width: 480px) { .field-pair { grid-template-columns: 1fr; } }
+.hint { color: var(--muted); font-size: 13px; }
+.auth-switch { color: var(--muted); }
+.auth-switch a { color: var(--text); font-weight: 500; text-underline-offset: 3px; }
+.shop-list { display: grid; gap: 8px; }
+.shop-link { width: 100%; justify-content: space-between; }

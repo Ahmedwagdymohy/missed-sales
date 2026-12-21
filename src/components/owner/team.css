@@ -1,0 +1,36 @@
+/* Team page, staff home and the join page (slice D). */
+.team-stack { display: grid; gap: var(--gap); max-width: 760px; }
+.team-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 0; border-block-end: 1px solid var(--rule); min-height: var(--row-height); }
+.team-row:last-child { border-block-end: 0; }
+.team-row-main { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.team-row-name { font-weight: 500; overflow-wrap: anywhere; }
+.team-row-meta { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.team-row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.team-list { display: grid; }
+.team-extra { color: var(--muted); padding-block-start: 10px; }
+
+.invite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.invite-hints { display: grid; gap: 4px; margin-block-start: 10px; color: var(--muted); font-size: 13px; }
+.invite-link { margin-block-start: 16px; padding: 16px; border-radius: var(--radius-card); background: var(--raised); display: grid; gap: 10px; }
+.invite-link h3 { font-size: 14px; font-weight: 600; }
+.invite-url { font: 13px/20px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; word-break: break-all; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-control); user-select: all; }
+.invite-note { color: var(--muted); font-size: 13px; }
+.status-line { min-height: 20px; font-size: 13px; color: var(--muted); }
+
+.staff-hero { display: grid; gap: 12px; }
+.staff-count { font-size: 18px; line-height: 26px; font-weight: 500; }
+.staff-counter-url { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; word-break: break-all; }
+.staff-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.staff-ask-said { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.staff-ask-time { color: var(--muted); font-size: var(--fs-small); white-space: nowrap; }
+
+.team-loading { display: grid; gap: 12px; padding-block: 8px; }
+.team-loading span { display: block; height: 14px; border-radius: 4px; background: var(--raised); }
+
+.join-card { display: grid; gap: 16px; }
+.join-actions { display: grid; gap: 8px; }
+.join-signed-in { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+
+@media (max-width: 480px) {
+  .invite-actions .button, .staff-actions .button { flex: 1 1 100%; }
+}

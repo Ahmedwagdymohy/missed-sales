@@ -1,0 +1,70 @@
+/* The hero's blue panel in motion: the "Heard at the counter" ticker, row entrances, bar growth and the
+   pulse when a heard word joins its row. Transform and opacity only. */
+
+.hero-play { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+
+/* ---------- ticker ---------- */
+.ticker {
+  position: relative; z-index: 2;
+  display: grid; gap: 2px; justify-items: start;
+  max-width: min(320px, calc(100vw - 72px)); min-width: min(232px, calc(100vw - 72px));
+  padding: 10px 14px 11px; background: var(--surface); color: var(--text); border-radius: 8px;
+  box-shadow: 0 1px 2px rgb(10 10 10 / 0.08), 0 8px 24px -12px rgb(10 10 10 / 0.35);
+  animation: ticker-in 600ms var(--ease-out) both 420ms;
+}
+.ticker-label { color: var(--muted); font-size: 12px; line-height: 16px; letter-spacing: 0.01em; }
+.ticker-said {
+  display: block; width: fit-content; max-width: 100%; min-height: 24px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: 18px; line-height: 24px; font-weight: 500; font-family: var(--font), var(--font-arabic);
+  transform-origin: center; will-change: transform, opacity;
+  transition: opacity 240ms var(--ease-out);
+}
+.ticker-said.is-idle { opacity: 0; transition: none; }
+.ticker-joined { color: var(--muted); font-weight: 400; font-size: 15px; }
+.ticker-caret {
+  display: inline-block; width: 2px; height: 20px; vertical-align: -4px; margin-inline-start: 2px;
+  background: var(--hue); animation: caret 1s steps(1) infinite;
+}
+@keyframes ticker-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+/* Same blink as the counter fragment's caret, declared here too so this file stands alone. */
+@keyframes caret { 50% { opacity: 0; } }
+
+/* ---------- stock panel rows ---------- */
+.stock-fragment .fragment-rows li { position: relative; isolation: isolate; }
+.stock-fragment .fragment-rows li[data-item-id] { animation: row-in 560ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 60ms + 160ms); }
+.stock-fragment .fragment-bar { transform-origin: left center; animation: bar-grow 900ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 60ms + 260ms); }
+.stock-fragment .fragment-rows li::after {
+  content: ""; position: absolute; inset: 0; border-radius: 6px; pointer-events: none; z-index: -1;
+  background: var(--hue-pale); box-shadow: inset 0 0 0 2px var(--hue); opacity: 0;
+}
+.stock-fragment .fragment-rows li.is-hit::after { animation: hit 900ms var(--ease-out); }
+
+@keyframes row-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes bar-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes hit { 0% { opacity: 0; } 16% { opacity: 1; } 55% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker, .ticker-caret,
+  .stock-fragment .fragment-rows li[data-item-id],
+  .stock-fragment .fragment-bar,
+  .stock-fragment .fragment-rows li.is-hit::after { animation: none !important; }
+  .ticker-said { transition: none; will-change: auto; }
+  .ticker-caret { display: none; }
+}
+
+@media (max-width: 720px) {
+  .hero-play { gap: 12px; }
+  .ticker { padding: 9px 12px 10px; }
+  .ticker-said { font-size: 17px; }
+}
+
+/* On a phone the title and the total stack, so neither is squeezed. */
+@media (max-width: 720px) {
+  .stock-fragment .fragment-head { flex-direction: column; gap: 6px; }
+  .stock-fragment .fragment-total { text-align: left; min-width: 0 !important; }
+  /* The panel runs edge to edge with an even inset, and the card takes the full width. */
+  .hero .hero-stage { padding: 40px 16px 24px; }
+  .hero .stock-fragment { width: 100%; max-width: none; padding: 16px 14px 6px; }
+  .hero .fragment-rows li { grid-template-columns: 16px minmax(0, 1fr) 28px 52px; gap: 8px; padding: 10px 4px; }
+}

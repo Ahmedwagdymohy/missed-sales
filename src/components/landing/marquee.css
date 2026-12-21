@@ -1,0 +1,160 @@
+/* The marquee: what counters hear, in their own scripts. Two hairline-ruled bands that drift in opposite
+   directions. Each ask is set large in its own script, with its language small and muted above it; the item it
+   becomes waits on a reserved line below, in the hue. The chip never changes size, so nothing reflows. */
+
+.marquee {
+  --chip-gap: 8px;
+  --said-size: 26px;
+  --said-line: 42px;
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ---------- head: a hint and the Pause toggle ---------- */
+.marquee-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 0 var(--m, 20px) 14px;
+}
+.marquee-hint { font-size: 13px; line-height: 18px; color: var(--muted); }
+.marquee-hint-touch { display: none; }
+@media (hover: none) {
+  .marquee-hint-hover { display: none; }
+  .marquee-hint-touch { display: inline; }
+}
+.marquee-toggle {
+  display: inline-flex; align-items: center; gap: 8px; flex: none;
+  height: 32px; padding: 0 12px 0 10px; border-radius: 999px;
+  border: 1px solid var(--control); background: transparent; color: var(--muted);
+  font-size: 13px; font-weight: 500; cursor: pointer; touch-action: manipulation;
+  transition: color var(--t-hover), border-color var(--t-hover), background var(--t-hover), transform var(--t-press) var(--ease-out);
+}
+.marquee-toggle:hover { color: var(--text); border-color: var(--text); }
+.marquee-toggle:active { transform: scale(0.97); }
+.marquee.is-paused .marquee-toggle { color: var(--text); background: var(--surface); }
+.marquee-toggle-icon { width: 10px; height: 10px; flex: none; }
+
+/* ---------- rows and tracks ---------- */
+.marquee-row {
+  position: relative;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 7%, #000 93%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 7%, #000 93%, transparent);
+}
+.marquee-row:last-child { border-bottom: 1px solid var(--border); }
+
+/* No gap on the track or sets: each chip carries its own trailing margin, so the two copies are exactly equal
+   and -50% lands the second copy where the first began. */
+.marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: marquee-scroll 60s linear infinite;
+}
+.marquee-row-reverse .marquee-track { animation-duration: 75s; animation-direction: reverse; }
+.marquee-set { display: flex; flex: none; }
+
+@keyframes marquee-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+/* A row rests while an ask in it is being read; the toggle rests both. */
+@media (hover: hover) {
+  .marquee-row:hover .marquee-track { animation-play-state: paused; }
+}
+.marquee-row:has(:focus-visible) .marquee-track,
+.marquee-row.has-selected .marquee-track,
+.marquee.is-paused .marquee-track { animation-play-state: paused; }
+
+/* ---------- the chip ---------- */
+.marquee-chip {
+  position: relative;
+  display: grid;
+  grid-template-rows: 16px var(--said-line) 20px;
+  row-gap: 2px;
+  justify-items: start;
+  flex: none;
+  margin: 0;
+  margin-inline-end: var(--chip-gap);
+  padding: 12px 22px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background var(--t-ui) var(--ease-out), border-color var(--t-ui) var(--ease-out);
+}
+.marquee-chip:focus-visible { outline-offset: -2px; border-radius: 10px; }
+
+.marquee-lang {
+  font-size: 12px; line-height: 16px; color: var(--muted); letter-spacing: 0.01em;
+}
+
+.marquee-said {
+  display: block;
+  font-family: var(--font);
+  font-size: var(--said-size);
+  line-height: var(--said-line);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+/* Each script at its own optical size, so the asks read as equals. */
+.marquee-script-arabic .marquee-said { font-family: var(--font-arabic), var(--font); font-size: calc(var(--said-size) + 3px); letter-spacing: 0; }
+.marquee-script-devanagari .marquee-said { font-family: var(--font), "Kohinoor Devanagari", "Noto Sans Devanagari", "Nirmala UI", system-ui, sans-serif; font-size: calc(var(--said-size) + 2px); letter-spacing: 0; }
+.marquee-script-japanese .marquee-said { font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif; font-size: calc(var(--said-size) - 3px); letter-spacing: 0.02em; }
+.marquee-script-chinese .marquee-said { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif; font-size: calc(var(--said-size) - 3px); letter-spacing: 0.02em; }
+.marquee-script-korean .marquee-said { font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", system-ui, sans-serif; font-size: calc(var(--said-size) - 2px); letter-spacing: 0; }
+.marquee-script-thai .marquee-said { font-family: "Thonburi", "Sukhumvit Set", "Leelawadee UI", "Noto Sans Thai", system-ui, sans-serif; font-size: calc(var(--said-size) - 3px); letter-spacing: 0; }
+
+/* The item it becomes: always reserved, revealed in place. */
+.marquee-item-to {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-size: 14px; line-height: 20px; color: var(--hue);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity var(--t-ui) var(--ease-out), transform 320ms var(--ease-out);
+}
+.marquee-arrow { flex: none; width: 28px; height: 10px; }
+.marquee-item { font-weight: 500; }
+
+.marquee-chip.is-selected,
+.marquee-chip:focus-visible { background: var(--surface); border-color: var(--border); }
+.marquee-chip.is-selected .marquee-item-to,
+.marquee-chip:focus-visible .marquee-item-to { opacity: 1; transform: translateY(0); }
+
+@media (hover: hover) {
+  .marquee-chip:hover { background: var(--surface); border-color: var(--border); }
+  .marquee-chip:hover .marquee-item-to { opacity: 1; transform: translateY(0); }
+}
+
+/* ---------- phone ---------- */
+@media (max-width: 720px) {
+  .marquee { --said-size: 22px; --said-line: 36px; --chip-gap: 4px; }
+  .marquee-head { align-items: flex-end; }
+  .marquee-row { padding: 8px 0; -webkit-mask-image: linear-gradient(to right, transparent, #000 5%, #000 95%, transparent); mask-image: linear-gradient(to right, transparent, #000 5%, #000 95%, transparent); }
+  .marquee-chip { padding: 10px 16px; }
+  .marquee-item-to { font-size: 13px; gap: 8px; }
+  .marquee-arrow { width: 22px; }
+}
+
+/* ---------- reduced motion: a still, wrapping ledger with every item shown ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .marquee-track { animation: none; flex-wrap: wrap; width: auto; will-change: auto; }
+  .marquee-copy { display: none; }
+  .marquee-set { flex: 1 1 auto; flex-wrap: wrap; padding: 0 var(--m, 20px); }
+  .marquee-row { -webkit-mask-image: none; mask-image: none; }
+  .marquee-item-to { opacity: 1; transform: none; }
+  .marquee-head { display: none; }
+}
+
+/* Keyboard focus: the row stops at its start, so the browser can scroll the focused chip into view. */
+.marquee-row:has(:focus-visible) .marquee-track { animation: none; }

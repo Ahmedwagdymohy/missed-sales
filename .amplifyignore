@@ -1,0 +1,12 @@
+# Secrets and local-only files: never upload with the source
+.secrets/
+.env
+.env.*
+!.env.example
+amplify.local.json
+
+# Local tool state and working files
+.impeccable/
+.taste-skill/
+docs/reference/
+200

@@ -1,0 +1,79 @@
+/* Counter: one centred column, thumb-first. Targets are 48px or more on a phone. */
+.counter-page { min-height: 100svh; padding: 20px 16px 48px; }
+.counter-column { max-width: 560px; margin: 0 auto; display: grid; gap: 20px; }
+.counter-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.counter-shop { font-weight: 500; }
+/* The language switch: a slim row under the header, on the end edge (right in English, left in Arabic). */
+.counter-lang { display: flex; justify-content: flex-end; margin-top: -12px; }
+.counter-title { font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; margin-top: 8px; }
+.counter-lead { font-size: 16px; line-height: 24px; color: var(--muted); }
+
+.counter-form { display: grid; gap: 10px; }
+.said-row { display: flex; gap: 8px; }
+.said-input { height: 56px; font-size: 18px; border-radius: 8px; flex: 1; min-width: 0; }
+.mic-button { height: 56px; min-width: 96px; border-radius: 8px; }
+.mic-button.is-listening { background: var(--hue-pale); border-color: var(--hue); color: #123f80; }
+.lang-row { display: flex; align-items: center; gap: 10px; }
+.lang-select { width: auto; min-width: 140px; max-width: 100%; height: 44px; cursor: pointer; }
+.hint { color: var(--muted); font-size: 13px; }
+.record-button { width: 100%; }
+
+
+.result { padding: 16px; background: var(--hue-pale); border: 1px solid var(--hue); border-radius: 8px; display: grid; gap: 6px; animation: arrive var(--t-ui) var(--ease-out); }
+.result-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.result-dismiss { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 500; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; touch-action: manipulation; transition: background var(--t-hover), transform var(--t-press) var(--ease-out); }
+.result-dismiss:hover { background: var(--raised); }
+.result-dismiss:active { transform: scale(0.97); }
+.result-head { font-size: 16px; }
+.result-item { font-weight: 600; }
+@keyframes arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.frequent h2, .shift h2 { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border: 1px solid var(--control); border-radius: 999px; background: var(--surface); cursor: pointer; transition: background var(--t-hover), transform var(--t-press) var(--ease-out); touch-action: manipulation; }
+.chip:hover { background: var(--raised); }
+.chip:active { transform: scale(0.97); }
+.chip-count { color: var(--muted); font-size: 13px; }
+.shift-list { display: grid; }
+.shift-list li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.shift-list li:last-child { border-bottom: 0; }
+.owner-link { width: 100%; }
+
+
+/* Offline: the page stays usable; requests wait on this phone until the connection is back. */
+.offline-strip { padding: 10px 14px; background: var(--raised); border: 1px solid var(--border); border-radius: 8px; font-size: 14px; line-height: 21px; }
+.result-queued { background: var(--surface); border-color: var(--border); }
+.result-failed { background: var(--surface); border-color: var(--control); }
+.queue-status { color: var(--muted); font-size: 13px; line-height: 18px; }
+.queue-status:not(:empty) { margin-bottom: 6px; }
+.shift-list li { flex-wrap: wrap; align-items: baseline; }
+.shift-said { min-width: 0; overflow-wrap: anywhere; }
+.shift-state { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; color: var(--muted); font-size: 13px; text-align: end; overflow-wrap: anywhere; }
+.shift-list li.is-waiting { color: var(--muted); }
+/* A small clock face: a ring with two hands, drawn with gradients. */
+.is-waiting .shift-state::before {
+  content: ""; flex: none; width: 11px; height: 11px; border: 1.5px solid currentColor; border-radius: 50%;
+  background:
+    linear-gradient(currentColor, currentColor) 50% 1.5px / 1.5px 3.5px no-repeat,
+    linear-gradient(currentColor, currentColor) calc(50% + 1.5px) 50% / 3px 1.5px no-repeat;
+}
+.shift-list li.is-failed .shift-state { color: var(--warning); }
+.is-failed .shift-state::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+/* Who is recording: a slim chip under the header, only for a signed-in team member. */
+.counter-role { justify-self: start; margin-top: -8px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+
+/* Undo: on the result card and on rows recorded in the last 2 minutes. */
+.result-actions { gap: 8px; flex-wrap: wrap; align-items: center; }
+.undo-button { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 500; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; touch-action: manipulation; transition: background var(--t-hover), transform var(--t-press) var(--ease-out); }
+.undo-button:hover { background: var(--raised); }
+.undo-button:active { transform: scale(0.97); }
+.undo-button:disabled { cursor: default; color: var(--muted); }
+.shift-undo { flex: none; min-height: 44px; }
+.undo-note { flex-basis: 100%; color: var(--warning); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.undone-label { color: var(--muted); font-size: 13px; }
+.shift-list li.is-undone { color: var(--muted); }
+.shift-list li.is-undone .shift-said,
+.shift-list li.is-undone .shift-item,
+.result-undone .result-head { text-decoration: line-through; text-decoration-thickness: 1px; }
+.result-undone { background: var(--surface); border-color: var(--border); }

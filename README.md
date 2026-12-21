@@ -1,0 +1,100 @@
+# Missed Sales
+
+Your till records what you sold. Missed Sales records what customers asked for and didn't get.
+
+Staff at a café, pharmacy or corner-shop counter type every "sorry, we don't have it" on a phone in any language, or say it in one of eight. Amazon Bedrock groups the requests ("almond croissant", "كرواسون لوز" and "croissant amande" become one item). Each week the owner sees what those requests cost in lost sales and what to stock first, with a supplier list ready to send on WhatsApp.
+
+Built for the AWS "Amplify your Ideas" competition, category **Commercial potential**.
+
+- Live app: https://missed-sales.amplify.app
+- Demo video: _added after recording_
+- Article: _added after publishing_
+- AWS Agent Toolkit proof: [docs/agent-toolkit-proof.md](docs/agent-toolkit-proof.md)
+
+## Try it without an account
+
+| Page | What it does |
+|---|---|
+| `/` | Landing page. Type what a customer asked for and see it matched to the sample café's items |
+| `/c/cafe-nour` | The counter page of the sample café. Record a few requests |
+| `/demo` | The owner's week for the sample café, including your requests |
+| `/signup` | Set up your own shop, then print its counter QR code |
+
+## How it works
+
+1. **The counter** (`/c/<code>`) needs no login. Each shop has a random counter code in its QR link. Requests go to `POST /api/asks`, which validates the input, rate-limits by IP and writes with the server's service-role client.
+2. **Grouping** (`src/lib/server/group.ts`) tries, in order:
+   - a word this shop has heard before (free, instant);
+   - Amazon Bedrock (Converse API, temperature 0), which answers with strict JSON: either an existing item id or a new item with an English name (and an Arabic name where the shop uses Arabic) and a typical price. The answer is validated before anything is saved;
+   - a fuzzy match, only when AI is not configured.
+
+   Each new word is remembered, so Bedrock sees it only once.
+3. **The owner's week** (`/shops/<id>`) is read in the browser through the Amplify Data API. Row level security means owners only see their own shops. Lost money = asks × price. AI-estimated prices are marked "est." until the owner sets their own.
+
+Stack: Next.js 16 (App Router, React 19), AWS Amplify Gen 3 (managed Postgres, Data API, email and password auth), Amazon Bedrock. Text in any script is normalised before matching (`src/lib/normalize.ts`); Arabic, for example, has its letter variants and diacritics folded.
+
+## Run it from a fresh clone
+
+You need:
+
+- Node 22 or newer;
+- Docker, running;
+- the AWS CLI with the Amplify Gen 3 commands (`aws amplifygen3`).
+
+```bash
+git clone <this repo> missed-sales
+cd missed-sales
+npm ci
+aws amplifygen3 local run
+```
+
+`local run` starts a local backend in Docker on port 3001. It applies the migrations in `migrations/` (tables, row level security, the sample café) and then starts the Next.js dev server on <http://localhost:3000> with `AMPLIFY_BACKEND_URL` and `AMPLIFY_BACKEND_PUBLISHABLE_KEY` set.
+
+Without AI configured, grouping uses known words and fuzzy matching. To use Bedrock locally, give the server AWS credentials that can call Bedrock, and set:
+
+```bash
+export AWS_REGION=eu-north-1
+export AI_MODEL_ID=<a Bedrock model or inference profile id available in your Region>
+```
+
+When deployed, `aws amplifygen3 integration connect bedrock` provides `BEDROCK_REGION` and `BEDROCK_MODEL_ID` instead.
+
+### Checks
+
+```bash
+npm test          # matching, normalisation and the weekly report
+npm run typecheck
+npm run lint
+npm run build
+```
+
+## Deploy
+
+```bash
+aws amplifygen3 deploy            # preview (the default environment)
+```
+
+The build settings live in the `deploy` block of `amplify.jsonc`.
+
+## Project layout
+
+```
+migrations/                 SQL: tables, grants, RLS policies, sample café
+src/app/                    pages and the /api/asks route
+src/components/counter/     the counter page and voice input
+src/components/report/      the owner's week: stock list, chart, supplier list
+src/components/landing/     the landing page
+src/lib/                    matching, normalisation, report maths (with tests)
+src/lib/server/             service-role client, Bedrock call, grouping
+docs/                       spec, standards, build log, AWS Agent Toolkit proof
+```
+
+## Credits
+
+The landing page uses one photograph from Wikimedia Commons, “Shop at khan el khalili” by Magoopic (CC BY-SA 4.0). It is credited in the page footer and in `public/pictures/credits.json`.
+
+The sample café (Café Nour, Cairo, priced in EGP), its items and its requests are invented.
+
+## License
+
+[MIT](LICENSE). The photograph keeps its own Creative Commons licence.

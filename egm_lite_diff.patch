@@ -1,0 +1,3588 @@
+diff --git a/migrations/20261214100000_team_stock_undo.sql b/migrations/20261214100000_team_stock_undo.sql
+new file mode 100644
+index 0000000..fbf929e
+--- /dev/null
++++ b/migrations/20261214100000_team_stock_undo.sql
+@@ -0,0 +1,408 @@
++-- Team roles, stocked-in-the-database, and per-person attribution.
++--
++-- Roles: the shop's owner, plus members (manager or staff) who joined by a one-time invite link.
++-- Access is never granted by email (the auth stack does not verify it): holding the invite link is the authority.
++-- public.shop_role(shop) is the single source of truth every policy below uses.
++--
++-- Every function is security definer with an empty search_path and schema-qualified names. Tables are owned by
++-- amplify_admin, which bypasses RLS, so these functions read freely; each one checks the caller itself.
++-- Note: staff can technically read items.price through the items select policy. Hiding money from staff is UI-only.
++
++-- 1. Columns on existing tables -------------------------------------------------------------------------------
++
++alter table public.items add column stocked_at timestamptz;  -- null = not stocked
++
++alter table public.asks add column recorded_by text references auth."user"(id) on delete set null;
++create index asks_shop_recorded_idx on public.asks (shop_id, recorded_by);
++
++-- 2. Members and invites ----------------------------------------------------------------------------------------
++
++create table public.shop_members (
++  shop_id    uuid not null references public.shops(id) on delete cascade,
++  user_id    text not null references auth."user"(id) on delete cascade,
++  role       text not null check (role in ('manager', 'staff')),
++  name       text check (char_length(name) <= 80),
++  email      text check (char_length(email) <= 254),
++  created_at timestamptz not null default now(),
++  primary key (shop_id, user_id)
++);
++create index shop_members_user_id_idx on public.shop_members (user_id);
++
++create table public.shop_invites (
++  id         uuid primary key default gen_random_uuid(),
++  shop_id    uuid not null references public.shops(id) on delete cascade,
++  role       text not null check (role in ('manager', 'staff')),
++  token      text not null unique
++               default replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '')
++               check (token ~ '^[a-f0-9]{64}$'),
++  created_by text default auth.uid(),
++  created_at timestamptz not null default now(),
++  expires_at timestamptz not null default now() + interval '7 days',
++  used_by    text references auth."user"(id) on delete set null,
++  used_at    timestamptz
++);
++create index shop_invites_shop_id_idx on public.shop_invites (shop_id);
++
++alter table public.shop_members enable row level security;
++alter table public.shop_invites enable row level security;
++
++revoke all on public.shop_members, public.shop_invites from public, anon, authenticated;
++
++-- 3. Functions -------------------------------------------------------------------------------------------------
++
++-- The caller's role in a shop: 'owner', 'manager', 'staff' or null. Never anything for a demo shop.
++create function public.shop_role(p_shop uuid) returns text
++language sql
++stable
++security definer
++set search_path = ''
++as $$
++  select case
++           when s.is_demo then null
++           when s.owner_id is not null and s.owner_id = auth.uid() then 'owner'
++           else (select m.role from public.shop_members m
++                  where m.shop_id = s.id and m.user_id = auth.uid())
++         end
++    from public.shops s
++   where s.id = p_shop;
++$$;
++
++-- Joins the shop an invite is for. Single use: the invite row is locked, checked, then marked used.
++create function public.redeem_invite(p_token text, p_name text) returns jsonb
++language plpgsql
++volatile
++security definer
++set search_path = ''
++as $$
++declare
++  v_uid    text := auth.uid();
++  v_invite public.shop_invites%rowtype;
++  v_owner  text;
++  v_demo   boolean;
++  v_email  text;
++  v_name   text;
++begin
++  if v_uid is null then
++    raise exception using errcode = 'P0001', message = 'not_signed_in';
++  end if;
++  if p_token is null or p_token !~ '^[a-f0-9]{64}$' then
++    raise exception using errcode = 'P0001', message = 'invite_invalid';
++  end if;
++
++  select * into v_invite from public.shop_invites i where i.token = p_token for update;
++  if not found then
++    raise exception using errcode = 'P0001', message = 'invite_invalid';
++  end if;
++
++  select s.owner_id, s.is_demo into v_owner, v_demo from public.shops s where s.id = v_invite.shop_id;
++  if not found or v_demo then
++    raise exception using errcode = 'P0001', message = 'invite_invalid';
++  end if;
++
++  -- The owner opening their own link just goes to the shop; the invite stays usable for the person it's for.
++  if v_owner = v_uid then
++    return jsonb_build_object('shop_id', v_invite.shop_id, 'role', 'owner');
++  end if;
++
++  if v_invite.used_at is not null then
++    raise exception using errcode = 'P0001', message = 'invite_used';
++  end if;
++  if v_invite.expires_at <= now() then
++    raise exception using errcode = 'P0001', message = 'invite_expired';
++  end if;
++
++  select left(u.email, 254) into v_email from auth."user" u where u.id = v_uid;
++  v_name := coalesce(left(nullif(btrim(p_name), ''), 80),
++                     left(nullif(split_part(coalesce(v_email, ''), '@', 1), ''), 80));
++
++  insert into public.shop_members (shop_id, user_id, role, name, email)
++  values (v_invite.shop_id, v_uid, v_invite.role, v_name, v_email)
++  on conflict (shop_id, user_id) do update
++     set role = excluded.role, name = excluded.name, email = excluded.email;
++
++  update public.shop_invites
++     set used_by = v_uid, used_at = now()
++   where id = v_invite.id;
++
++  return jsonb_build_object('shop_id', v_invite.shop_id, 'role', v_invite.role);
++end;
++$$;
++
++-- What the join page shows before anyone signs in. Tokens are 256 random bits, so this is not a useful oracle.
++create function public.invite_preview(p_token text) returns jsonb
++language plpgsql
++stable
++security definer
++set search_path = ''
++as $$
++declare
++  v_role    text;
++  v_used    timestamptz;
++  v_expires timestamptz;
++  v_shop    text;
++begin
++  if p_token is null or p_token !~ '^[a-f0-9]{64}$' then
++    return jsonb_build_object('status', 'invalid', 'shop_name', null, 'role', null);
++  end if;
++
++  select i.role, i.used_at, i.expires_at, s.name
++    into v_role, v_used, v_expires, v_shop
++    from public.shop_invites i
++    join public.shops s on s.id = i.shop_id
++   where i.token = p_token and not s.is_demo;
++  if not found then
++    return jsonb_build_object('status', 'invalid', 'shop_name', null, 'role', null);
++  end if;
++
++  return jsonb_build_object(
++    'status', case when v_used is not null then 'used'
++                   when v_expires <= now() then 'expired'
++                   else 'ok' end,
++    'shop_name', v_shop,
++    'role', v_role);
++end;
++$$;
++
++-- The signed-in caller's role in the shop with this counter code: {role, name}, or null.
++-- name is the member's display name (or email); null for the owner.
++create function public.counter_role(p_code text) returns jsonb
++language plpgsql
++stable
++security definer
++set search_path = ''
++as $$
++declare
++  v_uid   text := auth.uid();
++  v_shop  uuid;
++  v_owner text;
++  v_demo  boolean;
++  v_role  text;
++  v_name  text;
++begin
++  if v_uid is null or p_code is null then
++    return null;
++  end if;
++
++  select s.id, s.owner_id, s.is_demo into v_shop, v_owner, v_demo
++    from public.shops s where s.counter_code = p_code;
++  if not found or v_demo then
++    return null;
++  end if;
++
++  if v_owner = v_uid then
++    return jsonb_build_object('role', 'owner', 'name', null);
++  end if;
++
++  select m.role, coalesce(m.name, m.email) into v_role, v_name
++    from public.shop_members m where m.shop_id = v_shop and m.user_id = v_uid;
++  if not found then
++    return null;
++  end if;
++  return jsonb_build_object('role', v_role, 'name', v_name);
++end;
++$$;
++
++-- Tags a request the caller just recorded on the counter with their user id. Best-effort: false when nothing matched.
++create function public.claim_ask(p_code text, p_key text) returns boolean
++language plpgsql
++volatile
++security definer
++set search_path = ''
++as $$
++declare
++  v_uid  text := auth.uid();
++  v_shop uuid;
++  v_demo boolean;
++begin
++  if v_uid is null or p_code is null or p_key is null or p_key !~ '^[A-Za-z0-9_-]{8,64}$' then
++    return false;
++  end if;
++
++  select s.id, s.is_demo into v_shop, v_demo from public.shops s where s.counter_code = p_code;
++  if not found or v_demo or public.shop_role(v_shop) is null then
++    return false;
++  end if;
++
++  update public.asks a
++     set recorded_by = v_uid
++   where a.shop_id = v_shop
++     and a.client_key = p_key
++     and a.recorded_by is null
++     and a.created_at > now() - interval '8 days';
++  return found;
++end;
++$$;
++
++-- Marks an item stocked (now) or not stocked (null); owners and managers only, never on the demo shop.
++-- Marking an already-stocked item keeps its original date, so a repeat tap doesn't restart the proof.
++create function public.set_item_stocked(p_item uuid, p_on boolean) returns timestamptz
++language plpgsql
++volatile
++security definer
++set search_path = ''
++as $$
++declare
++  v_shop uuid;
++  v_demo boolean;
++  v_at   timestamptz;
++begin
++  select i.shop_id, s.is_demo into v_shop, v_demo
++    from public.items i join public.shops s on s.id = i.shop_id
++   where i.id = p_item;
++  if not found or v_demo or p_on is null
++     or coalesce(public.shop_role(v_shop), '') not in ('owner', 'manager') then
++    raise exception using errcode = 'P0001', message = 'not_allowed';
++  end if;
++
++  update public.items i
++     set stocked_at = case when p_on then coalesce(i.stocked_at, now()) else null end
++   where i.id = p_item
++  returning i.stocked_at into v_at;
++  return v_at;
++end;
++$$;
++
++revoke execute on function public.shop_role(uuid)              from public, anon, authenticated;
++revoke execute on function public.redeem_invite(text, text)     from public, anon, authenticated;
++revoke execute on function public.invite_preview(text)          from public, anon, authenticated;
++revoke execute on function public.counter_role(text)            from public, anon, authenticated;
++revoke execute on function public.claim_ask(text, text)         from public, anon, authenticated;
++revoke execute on function public.set_item_stocked(uuid, boolean) from public, anon, authenticated;
++
++grant execute on function public.shop_role(uuid)               to anon, authenticated, service_role;
++grant execute on function public.redeem_invite(text, text)      to authenticated;
++grant execute on function public.invite_preview(text)           to anon, authenticated;
++grant execute on function public.counter_role(text)             to authenticated;
++grant execute on function public.claim_ask(text, text)          to authenticated;
++grant execute on function public.set_item_stocked(uuid, boolean) to authenticated;
++
++-- 4. Policies --------------------------------------------------------------------------------------------------
++
++-- shops: visible to the demo, the owner and members. Insert, update and delete stay owner-only (unchanged).
++drop policy "shops_select_own_or_demo" on public.shops;
++-- owner_id is checked directly as well: shop_role() runs on the statement's snapshot, so it can't see
++-- a shop being inserted, and `insert … returning` (sign-up creates the shop that way) would be refused.
++create policy "shops_select_member_or_demo" on public.shops for select
++  to anon, authenticated using (is_demo or owner_id = (select auth.uid()) or public.shop_role(id) is not null);
++
++-- items: visible with the shop; owner or manager edit; owner deletes (items_delete_own is unchanged).
++drop policy "items_select_visible_shop" on public.items;
++create policy "items_select_member_or_demo" on public.items for select
++  to anon, authenticated using (
++    exists (select 1 from public.shops s where s.id = shop_id and s.is_demo)
++    or public.shop_role(shop_id) is not null);
++
++drop policy "items_update_own" on public.items;
++create policy "items_update_owner_manager" on public.items for update
++  to authenticated
++  using (public.shop_role(shop_id) in ('owner', 'manager'))
++  with check (public.shop_role(shop_id) in ('owner', 'manager'));
++
++-- Only these columns change from the browser; stocked_at goes through set_item_stocked, known_words through the server.
++revoke update on public.items from authenticated;
++grant update (name_en, name_ar, price, price_source) on public.items to authenticated;
++
++-- asks: the demo's to anyone; all of a shop's to owner and manager; staff see only the ones they recorded.
++drop policy "asks_select_visible_shop" on public.asks;
++create policy "asks_select_by_role" on public.asks for select
++  to anon, authenticated using (
++    exists (select 1 from public.shops s where s.id = shop_id and s.is_demo)
++    or public.shop_role(shop_id) in ('owner', 'manager')
++    or (public.shop_role(shop_id) = 'staff' and recorded_by = (select auth.uid())));
++
++drop policy "asks_delete_own" on public.asks;
++create policy "asks_delete_owner_manager" on public.asks for delete
++  to authenticated using (public.shop_role(shop_id) in ('owner', 'manager'));
++
++-- shop_members: rows come only from redeem_invite (no insert or update policy).
++create policy "shop_members_select" on public.shop_members for select
++  to authenticated using (
++    public.shop_role(shop_id) in ('owner', 'manager') or user_id = (select auth.uid()));
++create policy "shop_members_delete" on public.shop_members for delete
++  to authenticated using (
++    public.shop_role(shop_id) = 'owner' or user_id = (select auth.uid()));
++
++-- shop_invites: the owner only.
++create policy "shop_invites_select_owner" on public.shop_invites for select
++  to authenticated using (public.shop_role(shop_id) = 'owner');
++create policy "shop_invites_insert_owner" on public.shop_invites for insert
++  to authenticated with check (
++    public.shop_role(shop_id) = 'owner'
++    and role in ('manager', 'staff')
++    and used_by is null
++    and created_by = (select auth.uid()));
++create policy "shop_invites_delete_owner" on public.shop_invites for delete
++  to authenticated using (public.shop_role(shop_id) = 'owner');
++
++grant select, delete on public.shop_members to authenticated;
++grant select, delete on public.shop_invites to authenticated;
++grant insert (shop_id, role) on public.shop_invites to authenticated;
++grant all on public.shop_members, public.shop_invites to service_role;
++
++-- 5. Demo shop: keep the stocked date moving with the seed requests ---------------------------------------------
++
++-- Keeps the sample café's dates current: moves the seeded requests (and the demo items' stocked dates, by the same
++-- amount) forward so the newest seed request is an hour old, and clears visitors' requests older than two days.
++-- Called by the app's server code only.
++create or replace function public.refresh_demo_shop() returns void
++language plpgsql
++set search_path = ''
++as $$
++declare
++  v_delta interval;
++begin
++  select (date_trunc('hour', now()) - interval '1 hour') - max(a.created_at)
++    into v_delta
++    from public.asks a
++   where a.shop_id = '00000000-0000-4000-8000-000000000001' and a.matched_by = 'seed';
++
++  if v_delta is not null and v_delta <> interval '0' then
++    update public.asks a
++       set created_at = a.created_at + v_delta
++     where a.shop_id = '00000000-0000-4000-8000-000000000001' and a.matched_by = 'seed';
++    update public.items i
++       set stocked_at = i.stocked_at + v_delta
++     where i.shop_id = '00000000-0000-4000-8000-000000000001' and i.stocked_at is not null;
++  end if;
++
++  delete from public.asks a
++   where a.shop_id = '00000000-0000-4000-8000-000000000001'
++     and a.matched_by <> 'seed' and a.created_at < now() - interval '2 days';
++  delete from public.items i
++   where i.shop_id = '00000000-0000-4000-8000-000000000001'
++     and i.id::text not like '00000000-0000-4000-8000-0000000000a%'
++     and not exists (select 1 from public.asks a where a.item_id = i.id);
++end;
++$$;
++
++revoke execute on function public.refresh_demo_shop() from public, anon, authenticated;
++grant execute on function public.refresh_demo_shop() to service_role;
++
++-- Bring the existing seed up to date first, so the new rows share the refresh's anchor.
++select public.refresh_demo_shop();
++
++-- The demo's proof: an item the café stocked ten days ago. 13 requests in the ~20 days before, 1 since.
++insert into public.items (id, shop_id, name_en, name_ar, price, price_source, known_words, stocked_at)
++values ('00000000-0000-4000-8000-0000000000aa', '00000000-0000-4000-8000-000000000001',
++        'Iced Spanish latte', 'سبانش لاتيه مثلج', 135, 'owner',
++        array['spanish latte', 'سبانش لاتيه', 'iced spanish'],
++        date_trunc('hour', now()) - interval '1 hour' - interval '10 days');
++
++with latte as (
++  select i.stocked_at, i.known_words from public.items i where i.id = '00000000-0000-4000-8000-0000000000aa'
++),
++offsets (n, at_offset) as (
++  select n::int, -make_interval(hours => h)
++    from unnest(array[20, 41, 66, 90, 115, 140, 170, 205, 250, 300, 350, 410, 470]) with ordinality as t(h, n)
++  union all
++  select 14, interval '4 days'
++)
++insert into public.asks (shop_id, item_id, said, via, matched_by, created_at)
++select
++  '00000000-0000-4000-8000-000000000001',
++  '00000000-0000-4000-8000-0000000000aa',
++  l.known_words[1 + (o.n % array_length(l.known_words, 1))],
++  case when o.n % 4 = 0 then 'voice' when o.n % 5 = 0 then 'repeat' else 'typed' end,
++  'seed',
++  l.stocked_at + o.at_offset
++from offsets o cross join latte l;
+diff --git a/src/app/api/asks/route.ts b/src/app/api/asks/route.ts
+index c639685..cd0f652 100644
+--- a/src/app/api/asks/route.ts
++++ b/src/app/api/asks/route.ts
+@@ -8,8 +8,10 @@ const KEY_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+ const VISITOR_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
+ const TIME_PATTERN = /^\d{4}-\d{2}-\d{2}T/;
+ const DAY = 24 * 60 * 60 * 1000;
++const UNDO_WINDOW_MS = 15 * 60 * 1000;
+ const recentByClient = new Map<string, number[]>();
+ const keyLookupsByClient = new Map<string, number[]>();
++const undosByClient = new Map<string, number[]>();
+ 
+ function overLimit(buckets: Map<string, number[]>, key: string, limit: number): boolean {
+   const now = Date.now();
+@@ -30,6 +32,11 @@ function tooManyKeyLookups(key: string): boolean {
+   return overLimit(keyLookupsByClient, key, 120);
+ }
+ 
++/** Undo has its own bucket, 30 a minute, so undoing never eats into recording. */
++function tooManyUndos(key: string): boolean {
++  return overLimit(undosByClient, key, 30);
++}
++
+ function timeOf(value: unknown): number | null {
+   if (typeof value !== "string" || value.length > 40 || !TIME_PATTERN.test(value)) return null;
+   const at = Date.parse(value);
+@@ -97,13 +104,19 @@ function reply(status: number, body: object) {
+   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
+ }
+ 
+-async function dropUnusedItem(backend: Backend, itemId: string): Promise<void> {
++/**
++ * Deletes an item nothing points at any more. With `keepOwned`, an item the owner has priced or
++ * marked stocked stays even when it has no requests left (an undo must not erase the owner's work).
++ */
++async function dropUnusedItem(backend: Backend, itemId: string, keepOwned = false): Promise<void> {
+   const { count, error } = await backend
+     .from("asks")
+     .select("id", { count: "exact", head: true })
+     .eq("item_id", itemId);
+   if (error || (count ?? 0) > 0) return;
+-  const removed = await backend.from("items").delete().eq("id", itemId);
++  const removed = keepOwned
++    ? await backend.from("items").delete().eq("id", itemId).is("stocked_at", null).neq("price_source", "owner")
++    : await backend.from("items").delete().eq("id", itemId);
+   if (removed.error) console.error("Could not drop unused item", removed.error.code);
+ }
+ 
+@@ -202,3 +215,64 @@ export async function POST(request: Request) {
+     return reply(503, { error: "not_saved", message: "That request wasn't saved. Check the connection and press Record again." });
+   }
+ }
++
++/**
++ * Undo from the counter: removes the request this phone sent under `key`, if it is under 15 minutes old.
++ * The key is the secret: only the phone that made it knows it. In the sample café the visitor tag must match too.
++ */
++export async function DELETE(request: Request) {
++  let body: Record<string, unknown>;
++  try {
++    body = await request.json();
++  } catch {
++    return reply(400, { error: "bad_request", message: "The request was not readable. Reload the page and try again." });
++  }
++
++  const code = typeof body.code === "string" ? body.code.trim().slice(0, 40) : "";
++  const key = typeof body.key === "string" && KEY_PATTERN.test(body.key) ? body.key : null;
++  let visitor: string | null = null;
++  if (body.visitor !== undefined && body.visitor !== null) {
++    if (typeof body.visitor !== "string" || !VISITOR_PATTERN.test(body.visitor)) {
++      return reply(400, { error: "bad_visitor", message: "The visitor tag was not valid. Reload the page and try again." });
++    }
++    visitor = body.visitor;
++  }
++
++  if (!code) return reply(400, { error: "no_shop", message: "This counter link is missing its shop. Scan the QR code again." });
++  if (!key) return reply(400, { error: "bad_key", message: "That request can't be found. Reload the page and try again." });
++
++  if (tooManyUndos(clientIp(request))) {
++    return reply(429, { error: "slow_down", message: "That is a lot of requests in a minute. Wait a moment, then try again." });
++  }
++
++  const backend = adminBackend();
++  const shopResult = await backend.from("shops").select("id, is_demo").eq("counter_code", code).maybeSingle();
++  if (shopResult.error) {
++    console.error("shop lookup failed", shopResult.error.code);
++    return reply(503, { error: "unavailable", message: "Couldn't reach the shop's records. Try again in a moment." });
++  }
++  const shop = shopResult.data as { id: string; is_demo: boolean } | null;
++  if (!shop) return reply(404, { error: "unknown_shop", message: "This counter link doesn't match a shop. Ask the owner for the current QR code." });
++
++  const tooLate = () =>
++    reply(404, { error: "too_late", message: "That request can't be undone any more. Ask the owner to remove it." });
++  // In the sample café every visitor shares one counter link, so the visitor tag must match as well.
++  if (shop.is_demo && !visitor) return tooLate();
++
++  const since = new Date(Date.now() - UNDO_WINDOW_MS).toISOString();
++  let remove = backend.from("asks").delete().eq("shop_id", shop.id).eq("client_key", key).gte("created_at", since);
++  if (shop.is_demo && visitor) remove = remove.eq("visitor", visitor);
++  const removed = await remove.select("id, item_id, matched_by");
++  if (removed.error) {
++    console.error("ask undo failed", removed.error.code);
++    return reply(503, { error: "unavailable", message: "Couldn't reach the shop's records. Try again in a moment." });
++  }
++  const rows = (removed.data ?? []) as { id: number; item_id: string | null; matched_by: string }[];
++  if (rows.length === 0) return tooLate();
++
++  for (const row of rows) {
++    // A request that made its own item (new or AI-named) leaves no orphan behind, unless the owner has used it.
++    if (row.item_id && (row.matched_by === "new" || row.matched_by === "ai")) await dropUnusedItem(backend, row.item_id, true);
++  }
++  return reply(200, { removed: true });
++}
+diff --git a/src/app/demo/page.tsx b/src/app/demo/page.tsx
+index 004412f..c4a5e4a 100644
+--- a/src/app/demo/page.tsx
++++ b/src/app/demo/page.tsx
+@@ -18,7 +18,7 @@ export default async function DemoOwnerPage() {
+       <DemoShell>
+         <WeekReport
+           shop={{ id: "00000000-0000-4000-8000-000000000001", name: "Café Nour", area: "Maadi, Cairo", currency: "EGP", counterCode: "cafe-nour", isDemo: true }}
+-          canEdit={true}
++          role="demo"
+         />
+       </DemoShell>
+     </LangProvider>
+diff --git a/src/app/join/[token]/page.tsx b/src/app/join/[token]/page.tsx
+new file mode 100644
+index 0000000..261a4d8
+--- /dev/null
++++ b/src/app/join/[token]/page.tsx
+@@ -0,0 +1,16 @@
++import type { Metadata } from "next";
++import { LangProvider } from "@/components/i18n/LangProvider";
++import { JoinInvite } from "@/components/owner/JoinInvite";
++import { langFromRequest } from "@/lib/i18n-server";
++
++export const metadata: Metadata = { title: "Join a shop · Missed Sales", robots: { index: false } };
++
++export default async function JoinPage({ params }: { params: Promise<{ token: string }> }) {
++  const { token } = await params;
++  const lang = await langFromRequest();
++  return (
++    <LangProvider initial={lang}>
++      <JoinInvite token={token} />
++    </LangProvider>
++  );
++}
+diff --git a/src/app/shops/[id]/qr/page.tsx b/src/app/shops/[id]/qr/page.tsx
+index 7e51ef7..f6de405 100644
+--- a/src/app/shops/[id]/qr/page.tsx
++++ b/src/app/shops/[id]/qr/page.tsx
+@@ -21,6 +21,7 @@ const COPY: Record<
+     howTitle: string;
+     steps: readonly string[];
+     note: string;
++    noteOwner: string;
+     openCounter: string;
+   }
+ > = {
+@@ -39,7 +40,8 @@ const COPY: Record<
+       "When a customer asks for something you don't have, type it or press Say it. Any language or spelling.",
+       "Missed Sales groups it with what others asked for. You see the total here each week.",
+     ],
+-    note: "Anyone with this link can add requests to your shop, so keep it at the counter. To stop an old link working, add a new shop.",
++    note: "Anyone with this link can add requests to your shop, so keep it at the counter.",
++    noteOwner: "To stop an old link working, add a new shop.",
+     openCounter: "Open the counter page",
+   },
+   ar: {
+@@ -57,7 +59,8 @@ const COPY: Record<
+       "عندما يطلب زبون شيئًا غير متوفر، اكتبه أو اضغط «تحدّث». بأي لغة وبأي تهجئة.",
+       "يجمعه Missed Sales مع ما طلبه الآخرون، وترى الإجمالي هنا كل أسبوع.",
+     ],
+-    note: "أي شخص لديه هذا الرابط يمكنه إضافة طلبات إلى متجرك، لذا أبقِه عند الصندوق. لإيقاف رابط قديم، أضف متجرًا جديدًا.",
++    note: "أي شخص لديه هذا الرابط يمكنه إضافة طلبات إلى متجرك، لذا أبقِه عند الصندوق.",
++    noteOwner: "لإيقاف رابط قديم، أضف متجرًا جديدًا.",
+     openCounter: "افتح صفحة الكاشير",
+   },
+ };
+@@ -124,7 +127,7 @@ function CounterCard({ shop }: { shop: OwnerShop }) {
+               <li key={step}>{step}</li>
+             ))}
+           </ul>
+-          <p className="muted">{t.note}</p>
++          <p className="muted">{shop.role === "owner" ? `${t.note} ${t.noteOwner}` : t.note}</p>
+           <a className="button" href={`/c/${shop.counter_code}`}>
+             {t.openCounter}
+           </a>
+diff --git a/src/app/shops/[id]/team/page.tsx b/src/app/shops/[id]/team/page.tsx
+new file mode 100644
+index 0000000..5fbab0a
+--- /dev/null
++++ b/src/app/shops/[id]/team/page.tsx
+@@ -0,0 +1,16 @@
++import type { Metadata } from "next";
++import { LangProvider } from "@/components/i18n/LangProvider";
++import { TeamPage } from "@/components/owner/TeamPage";
++import { langFromRequest } from "@/lib/i18n-server";
++
++export const metadata: Metadata = { title: "Team · Missed Sales" };
++
++export default async function ShopTeamPage({ params }: { params: Promise<{ id: string }> }) {
++  const { id } = await params;
++  const lang = await langFromRequest();
++  return (
++    <LangProvider initial={lang}>
++      <TeamPage shopId={id} />
++    </LangProvider>
++  );
++}
+diff --git a/src/app/shops/page.tsx b/src/app/shops/page.tsx
+index dc76c8e..3dd7527 100644
+--- a/src/app/shops/page.tsx
++++ b/src/app/shops/page.tsx
+@@ -35,7 +35,9 @@ export default function ShopsPage() {
+               <li key={shop.id}>
+                 <Link className="button button-large shop-link" href={`/shops/${shop.id}`}>
+                   <span>{shop.name}</span>
+-                  <span className="muted">{shop.area ?? shop.kind}</span>
++                  <span className="muted">
++                    {shop.role === "owner" ? null : <span className="pill">{shop.role === "manager" ? "Manager" : "Staff"}</span>} {shop.area ?? shop.kind}
++                  </span>
+                 </Link>
+               </li>
+             ))}
+diff --git a/src/components/auth/AuthPage.tsx b/src/components/auth/AuthPage.tsx
+index d92190e..b2120bc 100644
+--- a/src/components/auth/AuthPage.tsx
++++ b/src/components/auth/AuthPage.tsx
+@@ -4,15 +4,19 @@ import { useRouter, useSearchParams } from "next/navigation";
+ import { useState } from "react";
+ import { backend } from "@/lib/backend";
+ import { authMessage } from "@/lib/useOwner";
++import { isInviteToken } from "@/lib/team";
+ import { Mark } from "@/components/Mark";
+ import { ShopFields, readShop, type ShopInput } from "./ShopFields";
+ import { Field } from "./Field";
+ import "./auth.css";
+ 
+-/** Sign up (with the first shop in the same form) or sign in. */
++/** Sign up (with the first shop in the same form) or sign in. With a valid `?join=` invite token, sign up skips the shop and both go on to the invite. */
+ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
+   const router = useRouter();
+   const params = useSearchParams();
++  const joinParam = params.get("join");
++  const joinToken = isInviteToken(joinParam) ? joinParam : null;
++  const joinQuery = joinToken ? `?join=${joinToken}` : "";
+   const [busy, setBusy] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof ShopInput | "email" | "password", string>>>({});
+@@ -25,7 +29,7 @@ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
+     const errors: typeof fieldErrors = {};
+     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = "Enter an email address like name@example.com.";
+     if (password.length < 8) errors.password = "Use at least 8 characters.";
+-    const shop = mode === "signup" ? readShop(form, errors) : null;
++    const shop = mode === "signup" && !joinToken ? readShop(form, errors) : null;
+     setFieldErrors(errors);
+     if (Object.keys(errors).length) return;
+ 
+@@ -42,6 +46,11 @@ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
+       return;
+     }
+ 
++    if (joinToken) {
++      router.push(`/join/${joinToken}`);
++      return;
++    }
++
+     if (mode === "signup" && shop) {
+       const created = await backend().from("shops").insert(shop).select("id").single();
+       if (created.error || !created.data) {
+@@ -62,11 +71,13 @@ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
+         <Link className="brand" href="/" style={{ padding: 0 }}>
+           <Mark /> Missed Sales
+         </Link>
+-        <h1 className="auth-title">{mode === "signup" ? "Set up your shop" : "Sign in to your shop"}</h1>
++        <h1 className="auth-title">{joinToken ? (mode === "signup" ? "Create your account to join" : "Sign in to join") : mode === "signup" ? "Set up your shop" : "Sign in to your shop"}</h1>
+         <p className="muted auth-lead">
+-          {mode === "signup"
+-            ? "Free for one shop. You get a counter link and QR code for your staff, who need no account."
+-            : "See what your counter turned away this week."}
++          {joinToken
++            ? "You'll join the shop on the next page."
++            : mode === "signup"
++              ? "Free for one shop. You get a counter link and QR code for your staff, who need no account."
++              : "See what your counter turned away this week."}
+         </p>
+         <form className="auth-form" onSubmit={submit} noValidate>
+           <Field id="email" label="Email" error={fieldErrors.email}>
+@@ -75,20 +86,24 @@ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
+           <Field id="password" label="Password" hint={mode === "signup" ? "At least 8 characters." : undefined} error={fieldErrors.password}>
+             <input id="password" name="password" type="password" autoComplete={mode === "signup" ? "new-password" : "current-password"} className="input" aria-invalid={Boolean(fieldErrors.password) || undefined} aria-describedby={fieldErrors.password ? "password-error" : mode === "signup" ? "password-hint" : undefined} />
+           </Field>
+-          {mode === "signup" && <ShopFields errors={fieldErrors} defaults={{ name: params.get("shop")?.slice(0, 80) ?? undefined, kind: params.get("kind") ?? undefined }} />}
++          {mode === "signup" && !joinToken && <ShopFields errors={fieldErrors} defaults={{ name: params.get("shop")?.slice(0, 80) ?? undefined, kind: params.get("kind") ?? undefined }} />}
+           {error && (
+             <p role="alert" className="error-block">
+               {error}
+             </p>
+           )}
+           <button className="button button-primary button-large" type="submit" disabled={busy}>
+-            {busy ? "One moment…" : mode === "signup" ? "Create my shop" : "Sign in"}
++            {busy ? "One moment…" : mode === "signup" ? (joinToken ? "Create my account" : "Create my shop") : "Sign in"}
+           </button>
+         </form>
+         <p className="auth-switch">
+           {mode === "signup" ? (
+             <>
+-              Already set up? <Link href="/login">Sign in</Link>
++              Already set up? <Link href={`/login${joinQuery}`}>Sign in</Link>
++            </>
++          ) : joinToken ? (
++            <>
++              New here? <Link href={`/signup${joinQuery}`}>Create your account</Link>
+             </>
+           ) : (
+             <>
+diff --git a/src/components/counter/Counter.tsx b/src/components/counter/Counter.tsx
+index 7299b59..aea3459 100644
+--- a/src/components/counter/Counter.tsx
++++ b/src/components/counter/Counter.tsx
+@@ -1,11 +1,12 @@
+ "use client";
+ import Link from "next/link";
+ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+-import { visitorTag } from "@/lib/backend";
++import { backend, visitorTag } from "@/lib/backend";
+ import { cleanSaid } from "@/lib/normalize";
+ import { enqueue, makeQueueStore, newKey, nextToSend, readQueue, retryable, settle, type Pending } from "@/lib/queue";
+ import { Mark } from "@/components/Mark";
+ import { SPEECH_LANGS } from "@/lib/speech-lang";
++import { isShopRole, type ShopRole } from "@/lib/team";
+ import { LangSwitch } from "@/components/i18n/LangSwitch";
+ import { useLang } from "@/components/i18n/useLang";
+ import { useSpeech } from "./useSpeech";
+@@ -28,7 +29,7 @@ type ShiftRow = {
+   key: string;
+   said: string;
+   askedAt: string;
+-  state: "waiting" | "sent" | "failed";
++  state: "waiting" | "sent" | "failed" | "undone";
+   item?: Item;
+   matchedBy?: MatchedBy;
+   weekCount?: number;
+@@ -43,7 +44,17 @@ type Outcome =
+   | { kind: "rejected"; message: FailMessage }
+   | { kind: "retry" };
+ 
++/** Where an undo stands while it isn't finished: on its way, or stopped with a reason to show under the row. */
++type UndoNote = { kind: "busy" } | { kind: "network" } | { kind: "server"; text: string };
++
++type UndoOutcome = { kind: "removed" } | { kind: "server"; text: string } | { kind: "network" };
++
++/** Who is signed in at this counter, when they belong to the shop. Null for an anonymous counter. */
++type CounterRole = { role: ShopRole; name: string | null };
++
+ const SEND_TIMEOUT_MS = 8000;
++/** How long after recording the Undo button stays. The server allows 15 minutes, so a slow undo still lands. */
++const UNDO_MS = 120_000;
+ const FLUSH_EVERY_MS = 15000;
+ const GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
+ const SHOWN_ROWS = 8;
+@@ -167,10 +178,57 @@ async function post(code: string, entry: Pending, sentAt: string): Promise<Outco
+   return { kind: "rejected", message: body.message ? { kind: "server", text: body.message } : { kind: "refused" } };
+ }
+ 
++/** One DELETE /api/asks for the request sent under `key`. Never throws. */
++async function removeAsk(code: string, key: string): Promise<UndoOutcome> {
++  let response: Response;
++  try {
++    response = await fetch("/api/asks", {
++      method: "DELETE",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify({ code, key, visitor: visitorOrNull() }),
++      signal: timeoutSignal(),
++    });
++  } catch {
++    return { kind: "network" };
++  }
++  if (response.ok) return { kind: "removed" };
++  const body: { message?: string } = await response.json().catch(() => ({}));
++  return typeof body.message === "string" && body.message ? { kind: "server", text: body.message } : { kind: "network" };
++}
++
++/** The signed-in person's role in this shop, or null: signed out, not a member, or no answer. Never throws. */
++async function loadRole(code: string): Promise<CounterRole | null> {
++  try {
++    const { data } = await backend().auth.getSession();
++    if (!data?.session?.user) return null;
++    const answer = await backend().rpc("counter_role", { p_code: code });
++    if (answer.error || !answer.data || typeof answer.data !== "object") return null;
++    const found = answer.data as { role?: unknown; name?: unknown };
++    if (!isShopRole(found.role)) return null;
++    const name = typeof found.name === "string" && found.name.trim() ? found.name.trim() : null;
++    return { role: found.role, name };
++  } catch {
++    return null;
++  }
++}
++
++/** Tags a sent request to the signed-in team member. Best effort: never waits, never reports. */
++function claimAsk(code: string, key: string): void {
++  try {
++    void Promise.resolve(backend().rpc("claim_ask", { p_code: code, p_key: key })).catch(() => undefined);
++  } catch {
++    // Attribution is a nice-to-have; the request itself is already saved.
++  }
++}
++
+ function sentRow(entry: Pending, outcome: Extract<Outcome, { kind: "sent" }>): ShiftRow {
+   return { key: entry.key, said: entry.said, askedAt: entry.askedAt, state: "sent", item: outcome.item, matchedBy: outcome.matchedBy, weekCount: outcome.weekCount };
+ }
+ 
++function waitingRow(entry: Pending): ShiftRow {
++  return { key: entry.key, said: entry.said, askedAt: entry.askedAt, state: "waiting" };
++}
++
+ function failedRow(entry: Pending, message: FailMessage): ShiftRow {
+   return { key: entry.key, said: entry.said, askedAt: entry.askedAt, state: "failed", message };
+ }
+@@ -188,6 +246,17 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+   const [done, setDone] = useState<ShiftRow[]>([]);
+   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
+   const [result, setResult] = useState<Result | null>(null);
++  /** Keys recorded on this page less than UNDO_MS ago: these rows show Undo. */
++  const [undoable, setUndoable] = useState<ReadonlySet<string>>(() => new Set());
++  const [undoNotes, setUndoNotes] = useState<ReadonlyMap<string, UndoNote>>(() => new Map());
++  /** The words of the last request undone, for the screen reader announcement. */
++  const [undoneSaid, setUndoneSaid] = useState<string | null>(null);
++  const [counterRole, setCounterRole] = useState<CounterRole | null>(null);
++  /** The same role, for send callbacks: claims follow it without re-creating attempt(). */
++  const roleRef = useRef<CounterRole | null>(null);
++  /** Undo pressed while the send was on its way: undone as soon as that send settles. */
++  const undoAfterSend = useRef(new Set<string>());
++  const undoTimers = useRef(new Set<number>());
+   const inFlight = useRef(new Set<string>());
+   const flushing = useRef(false);
+   /** The newest record's key: a slow reply for an older one must not replace what the slot shows. */
+@@ -218,6 +287,43 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+     setSending(new Set(inFlight.current));
+   }, []);
+ 
++  const noteUndo = useCallback((key: string, note: UndoNote | null) => {
++    setUndoNotes((notes) => {
++      const next = new Map(notes);
++      if (note) next.set(key, note);
++      else next.delete(key);
++      return next;
++    });
++  }, []);
++
++  /** Keeps the row in the list, struck through, and says so to screen readers. */
++  const markUndone = useCallback(
++    (row: ShiftRow) => {
++      remember({ ...row, state: "undone", message: undefined, weekCount: undefined });
++      noteUndo(row.key, null);
++      setUndoneSaid(row.said);
++    },
++    [remember, noteUndo],
++  );
++
++  /** Asks the server to remove a request it already has. */
++  const undoSent = useCallback(
++    async (row: ShiftRow) => {
++      noteUndo(row.key, { kind: "busy" });
++      const outcome = await removeAsk(code, row.key);
++      if (outcome.kind === "removed") markUndone(row);
++      else noteUndo(row.key, outcome);
++    },
++    [code, noteUndo, markUndone],
++  );
++
++  const claim = useCallback(
++    (key: string) => {
++      if (roleRef.current) claimAsk(code, key);
++    },
++    [code],
++  );
++
+   /** Sends one stored entry and settles it. Returns the finished row, or null when it stays queued. */
+   const attempt = useCallback(
+     async (entry: Pending): Promise<ShiftRow | null> => {
+@@ -226,16 +332,32 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+       markSending(entry.key, true);
+       const outcome = await post(code, entry, sentAt);
+       markSending(entry.key, false);
++      // Undo was pressed while this send was on its way: finish it now that the send has settled.
++      const undoWanted = undoAfterSend.current.delete(entry.key);
+ 
+       // Give up only on requests the server has had a real chance at: never while this phone is offline.
+-      if (outcome.kind === "retry" && (!navigator.onLine || !tooOld(entry))) return null;
++      if (outcome.kind === "retry" && (!navigator.onLine || !tooOld(entry))) {
++        // The server doesn't have it: dropping it from this phone is the whole undo.
++        if (undoWanted) {
++          if (store.update((list) => settle(list, entry.key))) markUndone(waitingRow(entry));
++          else noteUndo(entry.key, { kind: "network" });
++        }
++        return null;
++      }
+       const row = outcome.kind === "sent" ? sentRow(entry, outcome) : failedRow(entry, outcome.kind === "rejected" ? outcome.message : { kind: "gaveUp" });
+       remember(row);
+       store.update((list) => settle(list, entry.key));
+       setResult((shown) => (shown?.kind === "queued" && shown.key === entry.key ? { kind: row.state === "sent" ? "sent" : "failed", row } : shown));
++      if (row.state === "sent") {
++        if (undoWanted) void undoSent(row);
++        else claim(entry.key);
++      } else if (undoWanted) {
++        // Never saved, so there is nothing to undo; the row already says why.
++        noteUndo(entry.key, null);
++      }
+       return row;
+     },
+-    [code, markSending, remember],
++    [code, markSending, remember, markUndone, noteUndo, undoSent, claim],
+   );
+ 
+   /** Sends what is waiting, oldest first, one at a time. Stops at the first failure worth retrying. */
+@@ -266,6 +388,66 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+     };
+   }, [flush]);
+ 
++  // The signed-in team member, if any: shown as a chip and used to tag what this phone sends.
++  useEffect(() => {
++    let cancelled = false;
++    void loadRole(code).then((found) => {
++      if (cancelled) return;
++      roleRef.current = found;
++      setCounterRole(found);
++    });
++    return () => {
++      cancelled = true;
++    };
++  }, [code]);
++
++  // Pending "hide Undo" timers stop with the page.
++  useEffect(() => {
++    const timers = undoTimers.current;
++    return () => {
++      for (const timer of timers) window.clearTimeout(timer);
++      timers.clear();
++    };
++  }, []);
++
++  /** Shows Undo for this key for UNDO_MS, then hides it. */
++  function allowUndo(key: string) {
++    setUndoable((keys) => new Set(keys).add(key));
++    const timer = window.setTimeout(() => {
++      undoTimers.current.delete(timer);
++      setUndoable((keys) => {
++        const next = new Set(keys);
++        next.delete(key);
++        return next;
++      });
++    }, UNDO_MS);
++    undoTimers.current.add(timer);
++  }
++
++  function undo(row: ShiftRow) {
++    const key = row.key;
++    if (undoNotes.get(key)?.kind === "busy" || undoAfterSend.current.has(key)) return;
++    // On its way: wait for the send to settle, then undo whichever way it went.
++    if (inFlight.current.has(key)) {
++      undoAfterSend.current.add(key);
++      noteUndo(key, { kind: "busy" });
++      return;
++    }
++    const store = storeFor(code);
++    if (readQueue(store.getRaw()).some((entry) => entry.key === key)) {
++      // Still on this phone: drop it here, no network needed.
++      if (store.update((list) => settle(list, key))) {
++        markUndone(row);
++      } else {
++        // Storage refused the change, so it will still send: undo it once it has.
++        undoAfterSend.current.add(key);
++        noteUndo(key, { kind: "busy" });
++      }
++      return;
++    }
++    void undoSent(row);
++  }
++
+   const hasQueue = queue.length > 0;
+   useEffect(() => {
+     if (!hasQueue) return;
+@@ -288,6 +470,7 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+     const stored = storeFor(code).update((list) => enqueue(list, entry));
+ 
+     if (stored) {
++      allowUndo(entry.key);
+       setSaid("");
+       setVia("typed");
+       if ("vibrate" in navigator) navigator.vibrate?.(10);
+@@ -306,6 +489,8 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+       if (outcome.kind === "sent") {
+         const row = sentRow(entry, outcome);
+         remember(row);
++        allowUndo(entry.key);
++        claim(entry.key);
+         setResult({ kind: "sent", row });
+         setSaid("");
+         setVia("typed");
+@@ -337,6 +522,21 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+ 
+   const sentAsked = result?.kind === "sent" ? t.asked(result.row.weekCount ?? 1) : null;
+ 
++  /** The result card's row as the list knows it now, so an undo shows on both. */
++  const resultRow = result ? rows.find((row) => row.key === (result.kind === "queued" ? result.key : result.row.key)) : undefined;
++  const resultUndone = resultRow?.state === "undone";
++
++  const canUndo = (row: ShiftRow | undefined): row is ShiftRow =>
++    !!row && undoable.has(row.key) && (row.state === "sent" || row.state === "waiting");
++
++  function undoNoteText(key: string): string | null {
++    const note = undoNotes.get(key);
++    if (!note) return null;
++    if (note.kind === "busy") return t.undoing;
++    return note.kind === "network" ? t.undoNetwork : note.text;
++  }
++
++
+   return (
+     <div className="counter-column" dir={dir} lang={lang}>
+       <header className="counter-header">
+@@ -356,9 +556,25 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+       <div className="counter-lang">
+         <LangSwitch />
+       </div>
++      {counterRole && (
++        <p className="counter-role">
++          {t.recordingAs}{" "}
++          {counterRole.name ? (
++            <>
++              <bdi>{counterRole.name}</bdi> · {t.roles[counterRole.role]}
++            </>
++          ) : (
++            t.roles[counterRole.role]
++          )}
++        </p>
++      )}
+ 
+       {/* The live region stays mounted, so screen readers announce the banner when it appears. */}
+       <div role="status">{!online && <p className="offline-strip">{t.offline}</p>}</div>
++      {/* Confirms an undo to screen readers; the rows show it to everyone else. */}
++      <p className="sr-only" aria-live="polite">
++        {undoneSaid !== null ? t.undoneAnnounce(undoneSaid) : ""}
++      </p>
+ 
+       {shop.isDemo && (
+         <p className="demo-strip">
+@@ -441,9 +657,9 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+       <section aria-live="polite" className="result-slot">
+         {result && (result.kind !== "sent" || result.row.item) && (
+           <div
+-            className={
++            className={`${
+               result.kind === "queued" ? "result result-queued" : result.kind === "failed" ? "result result-failed" : "result"
+-            }
++            }${resultUndone ? " result-undone" : ""}`}
+             key={result.kind === "queued" ? result.key : result.row.key}
+           >
+             {result.kind === "sent" && result.row.item && (
+@@ -476,7 +692,16 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+                 </p>
+               </>
+             )}
+-            {result.kind === "queued" && <p>{online ? t.queuedOnline : t.queued}</p>}
++            {result.kind === "queued" &&
++              (resultUndone && resultRow ? (
++                <p className="result-head">
++                  {t.openQuote}
++                  <bdi>{resultRow.said}</bdi>
++                  {t.closeQuote}
++                </p>
++              ) : (
++                <p>{online ? t.queuedOnline : t.queued}</p>
++              ))}
+             {result.kind === "failed" && (
+               <>
+                 <p className="result-head">
+@@ -487,7 +712,15 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+                 <p className="muted">{failText(result.row.message, t)}</p>
+               </>
+             )}
++            {result.kind !== "failed" && resultRow && undoNoteText(resultRow.key) && undoNotes.get(resultRow.key)?.kind !== "busy" && (
++              <p className="undo-note">{undoNoteText(resultRow.key)}</p>
++            )}
+             <div className="result-actions">
++              {resultUndone ? (
++                <span className="undone-label">{t.undone}</span>
++              ) : (
++                result.kind !== "failed" && canUndo(resultRow) && <UndoButton row={resultRow} className="result-dismiss undo-button" busy={undoNotes.get(resultRow.key)?.kind === "busy"} label={t.undo} busyLabel={t.undoing} ariaLabel={t.undoFor(resultRow.said)} onUndo={undo} />
++              )}
+               <button
+                 type="button"
+                 className="result-dismiss"
+@@ -540,8 +773,8 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+                   <bdi>{row.said}</bdi>
+                   {t.closeQuote}
+                 </span>
+-                {row.state === "sent" && (
+-                  <span className="muted">
++                {(row.state === "sent" || (row.state === "undone" && row.item)) && (
++                  <span className="muted shift-item">
+                     {t.arrow} {row.item ? <bdi>{mainName(row.item)}</bdi> : null}
+                   </span>
+                 )}
+@@ -551,6 +784,11 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+                     {t.couldntSendColon} {failText(row.message, t)}
+                   </span>
+                 )}
++                {row.state === "undone" && <span className="shift-state">{t.undone}</span>}
++                {canUndo(row) && <UndoButton row={row} className="undo-button shift-undo" busy={undoNotes.get(row.key)?.kind === "busy"} label={t.undo} busyLabel={t.undoing} ariaLabel={t.undoFor(row.said)} onUndo={undo} />}
++                {row.state !== "undone" && undoNotes.has(row.key) && undoNotes.get(row.key)?.kind !== "busy" && (
++                  <span className="undo-note">{undoNoteText(row.key)}</span>
++                )}
+               </li>
+             ))}
+           </ul>
+@@ -565,3 +803,20 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name:
+     </div>
+   );
+ }
++
++/** Undo for one recorded request; the handler lives in the counter so it can reach the send queue. */
++function UndoButton({ row, className, busy, label, busyLabel, ariaLabel, onUndo }: {
++  row: ShiftRow;
++  className: string;
++  busy: boolean;
++  label: string;
++  busyLabel: string;
++  ariaLabel: string;
++  onUndo: (row: ShiftRow) => void;
++}) {
++  return (
++    <button type="button" className={className} onClick={() => onUndo(row)} disabled={busy} aria-label={ariaLabel}>
++      {busy ? busyLabel : label}
++    </button>
++  );
++}
+diff --git a/src/components/counter/counter.css b/src/components/counter/counter.css
+index 4b00a15..b8e49b9 100644
+--- a/src/components/counter/counter.css
++++ b/src/components/counter/counter.css
+@@ -59,3 +59,21 @@
+ }
+ .shift-list li.is-failed .shift-state { color: var(--warning); }
+ .is-failed .shift-state::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
++
++/* Who is recording: a slim chip under the header, only for a signed-in team member. */
++.counter-role { justify-self: start; margin-top: -8px; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
++
++/* Undo: on the result card and on rows recorded in the last 2 minutes. */
++.result-actions { gap: 8px; flex-wrap: wrap; align-items: center; }
++.undo-button { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 500; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; touch-action: manipulation; transition: background var(--t-hover), transform var(--t-press) var(--ease-out); }
++.undo-button:hover { background: var(--raised); }
++.undo-button:active { transform: scale(0.97); }
++.undo-button:disabled { cursor: default; color: var(--muted); }
++.shift-undo { flex: none; min-height: 44px; }
++.undo-note { flex-basis: 100%; color: var(--warning); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
++.undone-label { color: var(--muted); font-size: 13px; }
++.shift-list li.is-undone { color: var(--muted); }
++.shift-list li.is-undone .shift-said,
++.shift-list li.is-undone .shift-item,
++.result-undone .result-head { text-decoration: line-through; text-decoration-thickness: 1px; }
++.result-undone { background: var(--surface); border-color: var(--border); }
+diff --git a/src/components/counter/strings.ts b/src/components/counter/strings.ts
+index 503bf92..4c09c45 100644
+--- a/src/components/counter/strings.ts
++++ b/src/components/counter/strings.ts
+@@ -1,6 +1,7 @@
+ import { countOf, type Lang } from "@/lib/i18n";
+ import { MATCHED_BY_LABELS, type Matched } from "@/lib/report";
+ import { plural } from "@/lib/format";
++import type { ShopRole } from "@/lib/team";
+ 
+ 
+ function howLabels(lang: Lang): Record<Matched, string> {
+@@ -56,6 +57,14 @@ const en = {
+   couldntSendColon: "Couldn't send:",
+   logAnother: "Log another",
+   ownerLink: "See it in the owner's week",
++  undo: "Undo",
++  undoFor: (said: string): string => `Undo “${said}”`,
++  undoing: "Undoing…",
++  undone: "Undone",
++  undoneAnnounce: (said: string): string => `Undone. “${said}” won't count.`,
++  undoNetwork: "Couldn't undo: no connection. Try again.",
++  recordingAs: "Recording as",
++  roles: { owner: "Owner", manager: "Manager", staff: "Staff" } as Record<ShopRole, string>,
+ };
+ 
+ const ar: typeof en = {
+@@ -115,6 +124,14 @@ const ar: typeof en = {
+   couldntSendColon: "تعذّر الإرسال:",
+   logAnother: "سجّل طلبًا آخر",
+   ownerLink: "شاهده في تقرير المالك الأسبوعي",
++  undo: "تراجع",
++  undoFor: (said: string): string => `تراجع عن «${said}»`,
++  undoing: "جارٍ التراجع…",
++  undone: "أُلغي",
++  undoneAnnounce: (said: string): string => `أُلغي «${said}» ولن يُحتسب.`,
++  undoNetwork: "تعذّر التراجع لعدم وجود اتصال. حاول مرة أخرى.",
++  recordingAs: "تسجّل باسم",
++  roles: { owner: "المالك", manager: "المدير", staff: "موظف" },
+ };
+ 
+ export const STRINGS = { en, ar } as const satisfies Record<Lang, unknown>;
+diff --git a/src/components/owner/JoinInvite.tsx b/src/components/owner/JoinInvite.tsx
+new file mode 100644
+index 0000000..00d6b75
+--- /dev/null
++++ b/src/components/owner/JoinInvite.tsx
+@@ -0,0 +1,214 @@
++"use client";
++import Link from "next/link";
++import { useRouter } from "next/navigation";
++import { useCallback, useEffect, useState } from "react";
++import { backend } from "@/lib/backend";
++import { inviteErrorCode, isInviteToken, isShopRole, type ShopRole } from "@/lib/team";
++import { Mark } from "@/components/Mark";
++import { LangSwitch } from "@/components/i18n/LangSwitch";
++import { useLang } from "@/components/i18n/useLang";
++import { JOIN_STRINGS, fill, roleLabel } from "./strings";
++import "@/components/auth/auth.css";
++import "./team.css";
++
++type Ready = { status: "ready"; shopName: string; role: ShopRole; email: string | null; signedIn: boolean };
++type State =
++  | { status: "loading" }
++  | { status: "invalid" }
++  | { status: "used" | "expired"; shopName: string | null }
++  | { status: "error" }
++  | Ready;
++
++type Preview = { status?: unknown; shop_name?: unknown; role?: unknown };
++
++/** The page an invite link opens: shows who invited you, then signs you up or in, then joins the shop. */
++export function JoinInvite({ token }: { token: string }) {
++  const valid = isInviteToken(token);
++  const router = useRouter();
++  const { lang, dir } = useLang();
++  const t = JOIN_STRINGS[lang];
++  const [state, setState] = useState<State>({ status: "loading" });
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState<string | null>(null);
++  const [nameError, setNameError] = useState<string | null>(null);
++
++  const check = useCallback(async () => {
++    const [session, preview] = await Promise.all([backend().auth.getSession(), backend().rpc("invite_preview", { p_token: token })]);
++    if (preview.error || !preview.data || typeof preview.data !== "object") {
++      setState({ status: "error" });
++      return;
++    }
++    const data = preview.data as Preview;
++    const shopName = typeof data.shop_name === "string" ? data.shop_name : null;
++    if (data.status === "used" || data.status === "expired") {
++      setState({ status: data.status, shopName });
++      return;
++    }
++    if (data.status !== "ok" || !shopName || !isShopRole(data.role)) {
++      setState({ status: "invalid" });
++      return;
++    }
++    const user = session.data?.session?.user;
++    setState({ status: "ready", shopName, role: data.role, email: user?.email ?? null, signedIn: Boolean(user) });
++  }, [token]);
++
++  useEffect(() => {
++    if (!valid) return;
++    const timer = setTimeout(check, 0);
++    return () => clearTimeout(timer);
++  }, [valid, check]);
++
++  function retry() {
++    setState({ status: "loading" });
++    check();
++  }
++
++  async function join(event: React.FormEvent<HTMLFormElement>, ready: Ready) {
++    event.preventDefault();
++    const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
++    if (!name || name.length > 80) {
++      setNameError(t.nameError);
++      return;
++    }
++    setNameError(null);
++    setError(null);
++    setBusy(true);
++    const result = await backend().rpc("redeem_invite", { p_token: token, p_name: name });
++    if (result.error) {
++      setBusy(false);
++      const code: string = inviteErrorCode(result.error.message);
++      if (code === "invite_used") setState({ status: "used", shopName: ready.shopName });
++      else if (code === "invite_expired") setState({ status: "expired", shopName: ready.shopName });
++      else if (code === "invite_invalid") setState({ status: "invalid" });
++      else if (code === "not_signed_in") setError(t.signInAgain);
++      else if (code === "not_allowed") setError(t.notAllowed);
++      else setError(t.error);
++      return;
++    }
++    const joined = result.data as { shop_id?: unknown } | null;
++    if (!joined || typeof joined.shop_id !== "string") {
++      setBusy(false);
++      setError(t.error);
++      return;
++    }
++    router.replace(`/shops/${joined.shop_id}`);
++  }
++
++  async function signOut(ready: Ready) {
++    await backend().auth.signOut();
++    setState({ ...ready, email: null, signedIn: false });
++  }
++
++  const shown: State = valid ? state : { status: "invalid" };
++
++  return (
++    <main className="auth-page" dir={dir} lang={lang}>
++      <div className="auth-column">
++        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
++          <Link className="brand" href="/" style={{ padding: 0 }}>
++            <Mark /> Missed Sales
++          </Link>
++          <LangSwitch />
++        </div>
++
++        {shown.status === "loading" && (
++          <p className="muted auth-lead" role="status" aria-busy="true" style={{ marginTop: 24 }}>
++            {t.checking}
++          </p>
++        )}
++
++        {shown.status === "error" && (
++          <div className="join-card" style={{ marginTop: 24 }}>
++            <p role="alert" className="error-block">
++              {t.error}
++            </p>
++            <button type="button" className="button button-large" onClick={retry}>
++              {t.retry}
++            </button>
++          </div>
++        )}
++
++        {(shown.status === "invalid" || shown.status === "used" || shown.status === "expired") && (
++          <div className="join-card">
++            <h1 className="auth-title">{shown.status === "invalid" ? t.invalidTitle : shown.status === "used" ? t.usedTitle : t.expiredTitle}</h1>
++            <p className="muted auth-lead">
++              {shown.status === "invalid"
++                ? t.invalidBody
++                : fill(shown.status === "used" ? t.usedBody : t.expiredBody, { shop: shown.shopName ?? t.theShop })}
++            </p>
++            <div className="join-actions">
++              {shown.status === "used" && (
++                <Link className="button button-large" href="/shops">
++                  {t.yourShops}
++                </Link>
++              )}
++              <Link className="button button-large" href="/">
++                {t.home}
++              </Link>
++            </div>
++          </div>
++        )}
++
++        {shown.status === "ready" && (
++          <div className="join-card">
++            <h1 className="auth-title">
++              {fill(t.invitedAs, { shop: "⁨" + shown.shopName + "⁩", role: roleLabel(lang, shown.role) })}
++            </h1>
++            {shown.signedIn ? (
++              <form className="auth-form" onSubmit={(event) => join(event, shown)} noValidate>
++                <div className="field">
++                  <label htmlFor="join-name">{t.nameLabel}</label>
++                  <input
++                    id="join-name"
++                    name="name"
++                    className="input"
++                    maxLength={80}
++                    autoComplete="name"
++                    defaultValue={(shown.email?.split("@")[0] ?? "").slice(0, 80)}
++                    aria-invalid={Boolean(nameError) || undefined}
++                    aria-describedby={nameError ? "join-name-error" : "join-name-hint"}
++                  />
++                  {nameError ? (
++                    <p id="join-name-error" className="field-error" role="alert">
++                      {nameError}
++                    </p>
++                  ) : (
++                    <p id="join-name-hint" className="hint">
++                      {t.nameHint}
++                    </p>
++                  )}
++                </div>
++                {error && (
++                  <p role="alert" className="error-block">
++                    {error}
++                  </p>
++                )}
++                <button className="button button-primary button-large" type="submit" disabled={busy}>
++                  {busy ? t.joining : fill(t.join, { shop: "⁨" + shown.shopName + "⁩" })}
++                </button>
++                <p className="join-signed-in">
++                  {shown.email && <span>{fill(t.signedInAs, { email: "⁨" + shown.email + "⁩" })}</span>}
++                  <button type="button" className="button button-text" onClick={() => signOut(shown)}>
++                    {t.notYou}
++                  </button>
++                </p>
++              </form>
++            ) : (
++              <>
++                <p className="muted auth-lead">{t.signedOutLead}</p>
++                <div className="join-actions">
++                  <Link className="button button-primary button-large" href={`/signup?join=${token}`}>
++                    {t.createAccount}
++                  </Link>
++                  <Link className="button button-large" href={`/login?join=${token}`}>
++                    {t.haveAccount}
++                  </Link>
++                </div>
++              </>
++            )}
++          </div>
++        )}
++      </div>
++    </main>
++  );
++}
+diff --git a/src/components/owner/OwnerShell.tsx b/src/components/owner/OwnerShell.tsx
+index 20d3058..be3eefc 100644
+--- a/src/components/owner/OwnerShell.tsx
++++ b/src/components/owner/OwnerShell.tsx
+@@ -1,15 +1,25 @@
+ "use client";
+ import Link from "next/link";
+ import { useRouter } from "next/navigation";
+-import { AppShell } from "@/components/AppShell";
++import { AppShell, type NavLink } from "@/components/AppShell";
+ import { backend } from "@/lib/backend";
+ import { useOwner, type OwnerShop } from "@/lib/useOwner";
+ import { useLang } from "@/components/i18n/useLang";
+-import { STRINGS } from "./strings";
++import { STRINGS, roleLabel } from "./strings";
+ import "@/components/auth/auth.css";
+ 
+-/** Wraps an owner screen: waits for the session, sends signed-out visitors to sign in, finds the shop. */
+-export function OwnerShell({ shopId, current, children }: { shopId: string; current: "week" | "qr"; children: (shop: OwnerShop) => React.ReactNode }) {
++export type Viewer = { userId: string; email: string | null };
++
++/** Wraps a shop screen for its owner or a team member: waits for the session, sends signed-out visitors to sign in, finds the shop. */
++export function OwnerShell({
++  shopId,
++  current,
++  children,
++}: {
++  shopId: string;
++  current: "week" | "qr" | "team";
++  children: (shop: OwnerShop, viewer: Viewer) => React.ReactNode;
++}) {
+   const owner = useOwner();
+   const router = useRouter();
+   const { lang, dir } = useLang();
+@@ -66,21 +76,24 @@ export function OwnerShell({ shopId, current, children }: { shopId: string; curr
+     router.push("/");
+   }
+ 
++  const links: NavLink[] = [
++    { href: `/shops/${shop.id}`, label: shop.role === "staff" ? t.myShift : t.theWeek, icon: "week", current: current === "week" },
++    { href: `/shops/${shop.id}/qr`, label: t.counterQr, icon: "counter", current: current === "qr" },
++  ];
++  if (shop.role === "owner") links.push({ href: `/shops/${shop.id}/team`, label: t.team, icon: "account", current: current === "team" });
++  links.push({ href: "/shops", label: t.yourShops, icon: "shops" });
++
+   return (
+     <AppShell
+-      scope={{ name: shop.name, meta: [shop.area, owner.status === "ready" ? owner.email : null].filter(Boolean).join(" · ") }}
+-      links={[
+-        { href: `/shops/${shop.id}`, label: t.theWeek, icon: "week", current: current === "week" },
+-        { href: `/shops/${shop.id}/qr`, label: t.counterQr, icon: "counter", current: current === "qr" },
+-        { href: "/shops", label: t.yourShops, icon: "shops" },
+-      ]}
++      scope={{ name: shop.name, meta: [shop.role === "owner" ? null : roleLabel(lang, shop.role), shop.area, owner.email].filter(Boolean).join(" · ") }}
++      links={links}
+       foot={
+         <button type="button" className="nav-item sign-out" onClick={signOut}>
+           {t.signOut}
+         </button>
+       }
+     >
+-      {children(shop)}
++      {children(shop, { userId: owner.userId, email: owner.email })}
+     </AppShell>
+   );
+ }
+diff --git a/src/components/owner/OwnerWeek.tsx b/src/components/owner/OwnerWeek.tsx
+index 5059b3d..71bb3aa 100644
+--- a/src/components/owner/OwnerWeek.tsx
++++ b/src/components/owner/OwnerWeek.tsx
+@@ -1,17 +1,22 @@
+ "use client";
+ import { OwnerShell } from "@/components/owner/OwnerShell";
++import { StaffHome } from "@/components/owner/StaffHome";
+ import { WeekReport } from "@/components/report/WeekReport";
+ 
+-/** The owner's week for one shop: the client half of /shops/[id], so the server page can choose the language first. */
++/** The week for one shop: the client half of /shops/[id], so the server page can choose the language first. Staff get their own shift instead. */
+ export function OwnerWeek({ shopId }: { shopId: string }) {
+   return (
+     <OwnerShell shopId={shopId} current="week">
+-      {(shop) => (
+-        <WeekReport
+-          shop={{ id: shop.id, name: shop.name, area: shop.area, currency: shop.currency, counterCode: shop.counter_code, isDemo: false }}
+-          canEdit
+-        />
+-      )}
++      {(shop, viewer) =>
++        shop.role === "staff" ? (
++          <StaffHome shop={shop} userId={viewer.userId} />
++        ) : (
++          <WeekReport
++            shop={{ id: shop.id, name: shop.name, area: shop.area, currency: shop.currency, counterCode: shop.counter_code, isDemo: false }}
++            role={shop.role}
++          />
++        )
++      }
+     </OwnerShell>
+   );
+ }
+diff --git a/src/components/owner/StaffHome.tsx b/src/components/owner/StaffHome.tsx
+new file mode 100644
+index 0000000..1cbdc29
+--- /dev/null
++++ b/src/components/owner/StaffHome.tsx
+@@ -0,0 +1,160 @@
++"use client";
++import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
++import { backend } from "@/lib/backend";
++import { countOf, dateIn } from "@/lib/i18n";
++import type { OwnerShop } from "@/lib/useOwner";
++import { useLang } from "@/components/i18n/useLang";
++import { REQUESTS, STAFF_STRINGS, fill } from "./strings";
++import "./team.css";
++
++type StaffAsk = { id: string; said: string; created_at: string; item_id: string | null };
++type ItemName = { id: string; name_en: string | null; name_ar: string | null };
++type Loaded = { asks: StaffAsk[]; names: Map<string, ItemName>; today: number; week: number };
++type State = { status: "loading" } | { status: "error" } | { status: "ready"; data: Loaded };
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++const ASK_LIMIT = 1000;
++
++function noSubscribe() {
++  return () => {};
++}
++
++/** A team member's own shift: the counter link and what they recorded. Row level security limits staff to their own requests; no money is shown. */
++export function StaffHome({ shop, userId }: { shop: OwnerShop; userId: string }) {
++  const { lang, dir } = useLang();
++  const t = STAFF_STRINGS[lang];
++  const [state, setState] = useState<State>({ status: "loading" });
++  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
++  const counterPath = `/c/${shop.counter_code}`;
++
++  const load = useCallback(async () => {
++    const now = new Date();
++    const since = new Date(now.getTime() - 7 * DAY_MS);
++    const [asks, items] = await Promise.all([
++      backend()
++        .from("asks")
++        .select("id, said, created_at, item_id")
++        .eq("shop_id", shop.id)
++        .eq("recorded_by", userId)
++        .gte("created_at", since.toISOString())
++        .order("created_at", { ascending: false })
++        .limit(ASK_LIMIT),
++      backend().from("items").select("id, name_en, name_ar").eq("shop_id", shop.id),
++    ]);
++    if (asks.error || items.error) {
++      setState({ status: "error" });
++      return;
++    }
++    const rows = (asks.data ?? []) as StaffAsk[];
++    const midnight = new Date(now);
++    midnight.setHours(0, 0, 0, 0);
++    const today = rows.filter((ask) => new Date(ask.created_at) >= midnight).length;
++    const names = new Map<string, ItemName>(((items.data ?? []) as ItemName[]).map((item) => [item.id, item]));
++    setState({ status: "ready", data: { asks: rows, names, today, week: rows.length } });
++  }, [shop.id, userId]);
++
++  useEffect(() => {
++    // Next tick, so the first state update lands after mount rather than inside the effect.
++    const timer = setTimeout(load, 0);
++    return () => clearTimeout(timer);
++  }, [load]);
++
++  function retry() {
++    setState({ status: "loading" });
++    load();
++  }
++
++  function itemName(ask: StaffAsk, names: Map<string, ItemName>): string | null {
++    const item = ask.item_id ? names.get(ask.item_id) : undefined;
++    if (!item) return null;
++    return (lang === "ar" ? item.name_ar || item.name_en : item.name_en || item.name_ar) ?? null;
++  }
++
++  return (
++    <div dir={dir} lang={lang}>
++      <header className="title-row">
++        <div>
++          <h1>{t.title}</h1>
++          <p className="finding">{t.lead}</p>
++        </div>
++      </header>
++      <div className="team-stack">
++        <section className="panel staff-hero" aria-labelledby="staff-counter-title">
++          <h2 id="staff-counter-title" className="sr-only">
++            {t.counterLink}
++          </h2>
++          <p className="staff-count" aria-live="polite">
++            {state.status === "ready"
++              ? fill(t.recorded, { today: countOf(lang, state.data.today, REQUESTS), week: countOf(lang, state.data.week, REQUESTS) })
++              : state.status === "loading"
++                ? t.loading
++                : null}
++          </p>
++          <div className="staff-actions">
++            <a className="button button-primary button-large" href={counterPath}>
++              {t.openCounter}
++            </a>
++          </div>
++          <p className="staff-counter-url">
++            {t.counterLink}:{" "}
++            <a href={counterPath} dir="ltr">
++              {origin}
++              {counterPath}
++            </a>
++          </p>
++        </section>
++
++        <section className="panel" aria-labelledby="staff-recent-title" aria-busy={state.status === "loading"}>
++          <div className="panel-head">
++            <h2 id="staff-recent-title">{t.recentTitle}</h2>
++            {state.status === "ready" && (
++              <button type="button" className="button button-text" onClick={retry}>
++                {t.refresh}
++              </button>
++            )}
++          </div>
++          {state.status === "loading" && (
++            <div className="team-loading" aria-label={t.loading}>
++              <span style={{ width: "70%" }} />
++              <span style={{ width: "55%" }} />
++              <span style={{ width: "62%" }} />
++            </div>
++          )}
++          {state.status === "error" && (
++            <div style={{ display: "grid", gap: 12, justifyItems: "start" }}>
++              <p role="alert" className="error-block">
++                {t.error}
++              </p>
++              <button type="button" className="button" onClick={retry}>
++                {t.retry}
++              </button>
++            </div>
++          )}
++          {state.status === "ready" &&
++            (state.data.asks.length === 0 ? (
++              <p className="muted">{t.empty}</p>
++            ) : (
++              <ul className="team-list">
++                {state.data.asks.slice(0, 10).map((ask) => {
++                  const name = itemName(ask, state.data.names);
++                  return (
++                    <li key={ask.id} className="team-row">
++                      <div className="team-row-main">
++                        <span className="team-row-name">
++                          <bdi>{name ?? ask.said}</bdi>
++                        </span>
++                        <span className="staff-ask-said">{name ? <bdi>“{ask.said}”</bdi> : t.unmatched}</span>
++                      </div>
++                      <time className="staff-ask-time" dateTime={ask.created_at}>
++                        {dateIn(lang, new Date(ask.created_at), { weekday: "short", hour: "numeric", minute: "2-digit" })}
++                      </time>
++                    </li>
++                  );
++                })}
++              </ul>
++            ))}
++        </section>
++      </div>
++    </div>
++  );
++}
+diff --git a/src/components/owner/TeamPage.tsx b/src/components/owner/TeamPage.tsx
+new file mode 100644
+index 0000000..29db42a
+--- /dev/null
++++ b/src/components/owner/TeamPage.tsx
+@@ -0,0 +1,361 @@
++"use client";
++import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
++import { backend } from "@/lib/backend";
++import { dateIn, type Lang } from "@/lib/i18n";
++import { inviteUrl, isShopRole, type ShopRole } from "@/lib/team";
++import type { OwnerShop } from "@/lib/useOwner";
++import { useLang } from "@/components/i18n/useLang";
++import { OwnerShell, type Viewer } from "./OwnerShell";
++import { TEAM_STRINGS, fill, roleLabel } from "./strings";
++import "./team.css";
++
++type InviteRole = Exclude<ShopRole, "owner">;
++type Invite = { id: string; role: InviteRole; token: string; created_at: string; expires_at: string; used_by: string | null; used_at: string | null };
++type Member = { user_id: string; role: InviteRole; name: string | null; email: string | null; created_at: string };
++type Loaded = { pending: Invite[]; members: Member[]; counts: Map<string | null, number> };
++type State = { status: "loading" } | { status: "error" } | { status: "ready"; data: Loaded };
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++const ASK_LIMIT = 10000;
++const INVITE_COLUMNS = "id, role, token, created_at, expires_at, used_by, used_at";
++
++function noSubscribe() {
++  return () => {};
++}
++
++function isInviteRole(value: unknown): value is InviteRole {
++  return isShopRole(value) && value !== "owner";
++}
++
++/** /shops/[id]/team: the client half, inside the owner shell. Only the owner manages the team. */
++export function TeamPage({ shopId }: { shopId: string }) {
++  return (
++    <OwnerShell shopId={shopId} current="team">
++      {(shop, viewer) => (shop.role === "owner" ? <Team shop={shop} viewer={viewer} /> : <OwnerOnly />)}
++    </OwnerShell>
++  );
++}
++
++function OwnerOnly() {
++  const { lang, dir } = useLang();
++  const t = TEAM_STRINGS[lang];
++  return (
++    <div dir={dir} lang={lang}>
++      <header className="title-row">
++        <div>
++          <h1>{t.title}</h1>
++          <p className="finding">{t.ownerOnly}</p>
++        </div>
++      </header>
++    </div>
++  );
++}
++
++function Team({ shop, viewer }: { shop: OwnerShop; viewer: Viewer }) {
++  const { lang, dir } = useLang();
++  const t = TEAM_STRINGS[lang];
++  const [state, setState] = useState<State>({ status: "loading" });
++  const [fresh, setFresh] = useState<Invite | null>(null);
++  const [busy, setBusy] = useState<string | null>(null);
++  const [confirming, setConfirming] = useState<string | null>(null);
++  const [notice, setNotice] = useState("");
++  const [actionError, setActionError] = useState<string | null>(null);
++  const origin = useSyncExternalStore(noSubscribe, () => window.location.origin, () => "");
++  const canShare = useSyncExternalStore(noSubscribe, () => typeof navigator.share === "function", () => false);
++
++  const load = useCallback(async () => {
++    const now = Date.now();
++    const since = new Date(now - 7 * DAY_MS).toISOString();
++    const [invites, members, asks] = await Promise.all([
++      backend().from("shop_invites").select(INVITE_COLUMNS).eq("shop_id", shop.id).order("created_at", { ascending: false }),
++      backend().from("shop_members").select("user_id, role, name, email, created_at").eq("shop_id", shop.id).order("created_at"),
++      backend().from("asks").select("recorded_by").eq("shop_id", shop.id).gte("created_at", since).limit(ASK_LIMIT),
++    ]);
++    if (invites.error || members.error || asks.error) {
++      setState({ status: "error" });
++      return;
++    }
++    const pending = ((invites.data ?? []) as Invite[]).filter((invite) => isInviteRole(invite.role) && invite.used_by === null && invite.used_at === null && new Date(invite.expires_at).getTime() > now);
++    const counts = new Map<string | null, number>();
++    for (const ask of (asks.data ?? []) as { recorded_by: string | null }[]) {
++      const key = ask.recorded_by ?? null;
++      counts.set(key, (counts.get(key) ?? 0) + 1);
++    }
++    setState({ status: "ready", data: { pending, members: ((members.data ?? []) as Member[]).filter((member) => isInviteRole(member.role)), counts } });
++  }, [shop.id]);
++
++  useEffect(() => {
++    // Next tick, so the first state update lands after mount rather than inside the effect.
++    const timer = setTimeout(load, 0);
++    return () => clearTimeout(timer);
++  }, [load]);
++
++  function retry() {
++    setState({ status: "loading" });
++    load();
++  }
++
++  async function invite(role: InviteRole) {
++    setBusy(`invite:${role}`);
++    setActionError(null);
++    setNotice("");
++    const created = await backend().from("shop_invites").insert({ shop_id: shop.id, role }).select(INVITE_COLUMNS).single();
++    setBusy(null);
++    if (created.error || !created.data) {
++      setActionError(t.actionError);
++      return;
++    }
++    setFresh(created.data as Invite);
++    await load();
++  }
++
++  async function revoke(id: string) {
++    setBusy(`revoke:${id}`);
++    setActionError(null);
++    setNotice("");
++    const result = await backend().from("shop_invites").delete().eq("id", id);
++    setBusy(null);
++    if (result.error) {
++      setActionError(t.actionError);
++      return;
++    }
++    if (fresh?.id === id) setFresh(null);
++    setNotice(t.revoked);
++    await load();
++  }
++
++  async function remove(member: Member, label: string) {
++    setBusy(`remove:${member.user_id}`);
++    setActionError(null);
++    setNotice("");
++    const result = await backend().from("shop_members").delete().eq("shop_id", shop.id).eq("user_id", member.user_id);
++    setBusy(null);
++    setConfirming(null);
++    if (result.error) {
++      setActionError(t.actionError);
++      return;
++    }
++    setNotice(fill(t.removed, { name: label }));
++    await load();
++  }
++
++  async function copy(url: string) {
++    try {
++      await navigator.clipboard.writeText(url);
++      setNotice(t.copied);
++    } catch {
++      setNotice(t.copyFailed);
++    }
++  }
++
++  async function share(url: string) {
++    try {
++      await navigator.share({ title: shop.name, text: fill(t.shareText, { shop: shop.name }), url });
++    } catch {
++      // Dismissed or not allowed: the link is still on screen to copy.
++    }
++  }
++
++  const ready = state.status === "ready" ? state.data : null;
++  const memberIds = new Set(ready?.members.map((member) => member.user_id) ?? []);
++  let unattributed = 0;
++  let former = 0;
++  if (ready) {
++    for (const [key, n] of ready.counts) {
++      if (key === null) unattributed += n;
++      else if (key !== viewer.userId && !memberIds.has(key)) former += n;
++    }
++  }
++
++  return (
++    <div dir={dir} lang={lang}>
++      <header className="title-row">
++        <div>
++          <h1>{t.title}</h1>
++          <p className="finding">{t.lead}</p>
++        </div>
++      </header>
++      <div className="team-stack">
++        <p className="status-line" role="status" aria-live="polite">
++          {notice}
++        </p>
++        {actionError && (
++          <p role="alert" className="error-block">
++            {actionError}
++          </p>
++        )}
++
++        <section className="panel" aria-labelledby="invite-title">
++          <div className="panel-head">
++            <h2 id="invite-title">{t.inviteTitle}</h2>
++          </div>
++          <div className="invite-actions">
++            <button type="button" className="button" disabled={busy !== null} onClick={() => invite("manager")} aria-describedby="invite-hints">
++              {busy === "invite:manager" ? t.creating : t.inviteManager}
++            </button>
++            <button type="button" className="button" disabled={busy !== null} onClick={() => invite("staff")} aria-describedby="invite-hints">
++              {busy === "invite:staff" ? t.creating : t.inviteStaff}
++            </button>
++          </div>
++          <div id="invite-hints" className="invite-hints">
++            <p>{t.inviteManagerHint}</p>
++            <p>{t.inviteStaffHint}</p>
++          </div>
++          {fresh && (
++            <InviteLink
++              lang={lang}
++              heading={`${t.linkLabel} · ${roleLabel(lang, fresh.role)}`}
++              url={inviteUrl(origin, fresh.token)}
++              canShare={canShare}
++              onCopy={copy}
++              onShare={share}
++            />
++          )}
++        </section>
++
++        <section className="panel" aria-labelledby="pending-title" aria-busy={state.status === "loading"}>
++          <div className="panel-head">
++            <h2 id="pending-title">{t.pendingTitle}</h2>
++          </div>
++          {state.status === "loading" && <Loading label={t.loading} />}
++          {state.status === "error" && <LoadError message={t.error} retryLabel={t.retry} onRetry={retry} />}
++          {ready &&
++            (ready.pending.length === 0 ? (
++              <p className="muted">{t.pendingEmpty}</p>
++            ) : (
++              <ul className="team-list">
++                {ready.pending.map((item) => (
++                  <li key={item.id} className="team-row">
++                    <div className="team-row-main">
++                      <span className="team-row-name">{roleLabel(lang, item.role)}</span>
++                      <span className="team-row-meta">{fill(t.expires, { date: dateIn(lang, new Date(item.expires_at), { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) })}</span>
++                    </div>
++                    <div className="team-row-actions">
++                      <button type="button" className="button" onClick={() => copy(inviteUrl(origin, item.token))} aria-label={`${t.copy}: ${roleLabel(lang, item.role)}`}>
++                        {t.copy}
++                      </button>
++                      <button type="button" className="button" disabled={busy !== null} onClick={() => revoke(item.id)} aria-label={`${t.revoke}: ${roleLabel(lang, item.role)}`}>
++                        {t.revoke}
++                      </button>
++                    </div>
++                  </li>
++                ))}
++              </ul>
++            ))}
++        </section>
++
++        <section className="panel" aria-labelledby="members-title" aria-busy={state.status === "loading"}>
++          <div className="panel-head">
++            <h2 id="members-title">{t.membersTitle}</h2>
++            <span className="panel-meta">{t.membersMeta}</span>
++          </div>
++          {state.status === "loading" && <Loading label={t.loading} />}
++          {state.status === "error" && <p className="muted">{t.error}</p>}
++          {ready && (
++            <>
++              <ul className="team-list">
++                <li className="team-row">
++                  <div className="team-row-main">
++                    <span className="team-row-name">
++                      {t.you} · {roleLabel(lang, "owner")}
++                    </span>
++                    {viewer.email && (
++                      <span className="team-row-meta" dir="ltr">
++                        {viewer.email}
++                      </span>
++                    )}
++                  </div>
++                  <span className="num">{ready.counts.get(viewer.userId) ?? 0}</span>
++                </li>
++                {ready.members.map((member) => {
++                  const label = member.name || member.email || t.noName;
++                  const isConfirming = confirming === member.user_id;
++                  return (
++                    <li key={member.user_id} className="team-row">
++                      <div className="team-row-main">
++                        <span className="team-row-name">
++                          <bdi>{label}</bdi> · {roleLabel(lang, member.role)}
++                        </span>
++                        {member.name && member.email && (
++                          <span className="team-row-meta" dir="ltr">
++                            {member.email}
++                          </span>
++                        )}
++                        {isConfirming && <span className="team-row-meta">{fill(t.removeConfirm, { name: label })}</span>}
++                      </div>
++                      <div className="team-row-actions">
++                        <span className="num">{ready.counts.get(member.user_id) ?? 0}</span>
++                        {isConfirming ? (
++                          <>
++                            <button type="button" className="button button-primary" disabled={busy !== null} onClick={() => remove(member, label)}>
++                              {t.removeYes}
++                            </button>
++                            <button type="button" className="button" onClick={() => setConfirming(null)} autoFocus>
++                              {t.cancel}
++                            </button>
++                          </>
++                        ) : (
++                          <button type="button" className="button" disabled={busy !== null} onClick={() => setConfirming(member.user_id)} aria-label={`${t.remove}: ${label}`}>
++                            {t.remove}
++                          </button>
++                        )}
++                      </div>
++                    </li>
++                  );
++                })}
++              </ul>
++              {ready.members.length === 0 && <p className="muted">{t.noMembers}</p>}
++              <p className="team-extra">{fill(t.counterLink, { n: String(unattributed) })}</p>
++              {former > 0 && <p className="team-extra">{fill(t.former, { n: String(former) })}</p>}
++            </>
++          )}
++        </section>
++      </div>
++    </div>
++  );
++}
++
++function InviteLink({ lang, heading, url, canShare, onCopy, onShare }: { lang: Lang; heading: string; url: string; canShare: boolean; onCopy(url: string): void; onShare(url: string): void }) {
++  const t = TEAM_STRINGS[lang];
++  return (
++    <div className="invite-link">
++      <h3>{heading}</h3>
++      <p className="invite-url" dir="ltr" aria-label={t.linkLabel}>
++        {url}
++      </p>
++      <div className="invite-actions">
++        <button type="button" className="button button-primary" onClick={() => onCopy(url)}>
++          {t.copy}
++        </button>
++        {canShare && (
++          <button type="button" className="button" onClick={() => onShare(url)}>
++            {t.share}
++          </button>
++        )}
++      </div>
++      <p className="invite-note">{t.linkNote}</p>
++    </div>
++  );
++}
++
++function Loading({ label }: { label: string }) {
++  return (
++    <div className="team-loading" role="status" aria-label={label}>
++      <span style={{ width: "60%" }} />
++      <span style={{ width: "45%" }} />
++    </div>
++  );
++}
++
++function LoadError({ message, retryLabel, onRetry }: { message: string; retryLabel: string; onRetry(): void }) {
++  return (
++    <div style={{ display: "grid", gap: 12, justifyItems: "start" }}>
++      <p role="alert" className="error-block">
++        {message}
++      </p>
++      <button type="button" className="button" onClick={onRetry}>
++        {retryLabel}
++      </button>
++    </div>
++  );
++}
+diff --git a/src/components/owner/strings.ts b/src/components/owner/strings.ts
+index 98d04e9..3be251d 100644
+--- a/src/components/owner/strings.ts
++++ b/src/components/owner/strings.ts
+@@ -1,4 +1,4 @@
+-import type { Lang } from "@/lib/i18n";
++import type { Forms, Lang } from "@/lib/i18n";
+ 
+ /** Strings for the owner shell (AppShell, OwnerShell) and the demo page around it (slice D). */
+ const en = {
+@@ -9,7 +9,9 @@ const en = {
+   close: "Close",
+   // Nav
+   theWeek: "The week",
++  myShift: "My shift",
+   counterQr: "Counter QR code",
++  team: "Team",
+   yourShops: "Your shops",
+   counter: "Counter",
+   setUpOwn: "Set up your own shop",
+@@ -21,6 +23,10 @@ const en = {
+   signIn: "Sign in",
+   notYourShop: "This shop isn't on your account",
+   goToShops: "Go to your shops",
++  // Roles
++  roleOwner: "Owner",
++  roleManager: "Manager",
++  roleStaff: "Staff",
+   // Demo
+   demoMeta: "Maadi, Cairo · sample shop",
+   demoNoteBefore: "A sample café with invented requests. Prices are set by the owner, or estimated by AI where marked “est.”.",
+@@ -34,7 +40,9 @@ const ar: typeof en = {
+   menu: "القائمة",
+   close: "إغلاق",
+   theWeek: "الأسبوع",
++  myShift: "ورديتي",
+   counterQr: "رمز QR للكاشير",
++  team: "الفريق",
+   yourShops: "متاجرك",
+   counter: "الكاشير",
+   setUpOwn: "أنشئ متجرك",
+@@ -45,6 +53,9 @@ const ar: typeof en = {
+   signIn: "تسجيل الدخول",
+   notYourShop: "هذا المتجر ليس ضمن حسابك",
+   goToShops: "انتقل إلى متاجرك",
++  roleOwner: "المالك",
++  roleManager: "مدير",
++  roleStaff: "موظف",
+   demoMeta: "المعادي، القاهرة · متجر تجريبي",
+   demoNoteBefore: "مقهى تجريبي بطلبات افتراضية. الأسعار يحددها صاحب المتجر، أو يقدّرها الذكاء الاصطناعي حيث تظهر كلمة «تقديري».",
+   demoNoteLink: "جرّب دور الزبون عند كاشيره",
+@@ -52,3 +63,188 @@ const ar: typeof en = {
+ };
+ 
+ export const STRINGS = { en, ar } as const satisfies Record<Lang, typeof en>;
++
++/** "{key}" placeholders filled in order of the object given. */
++export function fill(template: string, values: Record<string, string>): string {
++  return template.replace(/\{(\w+)\}/g, (match, key: string) => values[key] ?? match);
++}
++
++export const REQUESTS: Forms = {
++  en: { one: "{n} request", other: "{n} requests" },
++  ar: { zero: "لا طلبات", one: "طلب واحد", two: "طلبان", few: "{n} طلبات", many: "{n} طلبًا", other: "{n} طلب" },
++};
++
++/** StaffHome: a team member's own shift, with no money anywhere. */
++const staffEn = {
++  title: "My shift",
++  lead: "Record what customers ask for and you don't have. The owner sees the totals.",
++  openCounter: "Open the counter",
++  counterLink: "Your counter link",
++  recorded: "You recorded {today} today, {week} this week.",
++  recentTitle: "Your last requests",
++  empty: "Nothing recorded yet. When a customer asks for something you don't have, add it on the counter page.",
++  loading: "Loading your requests…",
++  error: "Couldn't load your requests. Check the connection and try again.",
++  retry: "Try again",
++  refresh: "Refresh",
++  unmatched: "Not matched yet",
++};
++const staffAr: typeof staffEn = {
++  title: "ورديتي",
++  lead: "سجّل ما يطلبه الزبائن ولا يتوفر لديكم. يرى صاحب المتجر الإجماليات.",
++  openCounter: "افتح الكاشير",
++  counterLink: "رابط الكاشير الخاص بك",
++  recorded: "سجّلت {today} اليوم، و{week} هذا الأسبوع.",
++  recentTitle: "آخر طلباتك",
++  empty: "لم تسجّل شيئًا بعد. عندما يطلب زبون شيئًا غير متوفر، أضفه في صفحة الكاشير.",
++  loading: "جارٍ تحميل طلباتك…",
++  error: "تعذّر تحميل طلباتك. تحقق من الاتصال وحاول مرة أخرى.",
++  retry: "حاول مرة أخرى",
++  refresh: "تحديث",
++  unmatched: "لم يُطابَق بعد",
++};
++export const STAFF_STRINGS = { en: staffEn, ar: staffAr } as const satisfies Record<Lang, typeof staffEn>;
++
++/** TeamPage: invites, pending invites and members (owner only). */
++const teamEn = {
++  title: "Team",
++  lead: "Invite a manager to run the week with you, or staff to record requests under their own name.",
++  ownerOnly: "Only the owner manages the team.",
++  inviteTitle: "Invite someone",
++  inviteManager: "Invite a manager",
++  inviteStaff: "Invite staff",
++  inviteManagerHint: "Managers see the week, set prices and mark items stocked.",
++  inviteStaffHint: "Staff record requests and see only their own.",
++  creating: "Creating the link…",
++  linkLabel: "Invite link",
++  copy: "Copy link",
++  copied: "Link copied.",
++  copyFailed: "Couldn't copy. Select the link and copy it by hand.",
++  share: "Share",
++  shareText: "Join {shop} on Missed Sales",
++  linkNote: "Works once, for 7 days. Anyone with this link can join, so send it only to them.",
++  pendingTitle: "Pending invites",
++  pendingEmpty: "No invites waiting.",
++  expires: "expires {date}",
++  revoke: "Revoke",
++  revoked: "Invite revoked.",
++  membersTitle: "Members",
++  membersMeta: "Recorded this week",
++  you: "You",
++  noName: "Team member",
++  remove: "Remove",
++  removeConfirm: "Remove {name} from this shop?",
++  removeYes: "Yes, remove",
++  cancel: "Cancel",
++  removed: "{name} was removed.",
++  noMembers: "No one else yet. Invite a manager or staff above.",
++  counterLink: "Counter link (no sign-in): {n}",
++  former: "Former team member: {n}",
++  loading: "Loading the team…",
++  error: "Couldn't load the team. Check the connection and try again.",
++  actionError: "That didn't work. Check the connection and try again.",
++  retry: "Try again",
++};
++const teamAr: typeof teamEn = {
++  title: "الفريق",
++  lead: "ادعُ مديرًا ليتابع الأسبوع معك، أو موظفين ليسجّلوا الطلبات بأسمائهم.",
++  ownerOnly: "صاحب المتجر وحده يدير الفريق.",
++  inviteTitle: "ادعُ شخصًا",
++  inviteManager: "ادعُ مديرًا",
++  inviteStaff: "ادعُ موظفًا",
++  inviteManagerHint: "يرى المدير الأسبوع، ويحدد الأسعار، ويعلّم الأصناف المتوفرة.",
++  inviteStaffHint: "يسجّل الموظف الطلبات ولا يرى إلا طلباته.",
++  creating: "جارٍ إنشاء الرابط…",
++  linkLabel: "رابط الدعوة",
++  copy: "انسخ الرابط",
++  copied: "تم نسخ الرابط.",
++  copyFailed: "تعذّر النسخ. حدّد الرابط وانسخه يدويًا.",
++  share: "مشاركة",
++  shareText: "انضم إلى {shop} على Missed Sales",
++  linkNote: "يعمل مرة واحدة، لمدة 7 أيام. أي شخص لديه هذا الرابط يمكنه الانضمام، فأرسله إلى الشخص المقصود فقط.",
++  pendingTitle: "دعوات بانتظار القبول",
++  pendingEmpty: "لا توجد دعوات معلّقة.",
++  expires: "تنتهي {date}",
++  revoke: "إلغاء الدعوة",
++  revoked: "أُلغيت الدعوة.",
++  membersTitle: "الأعضاء",
++  membersMeta: "ما سجّلوه هذا الأسبوع",
++  you: "أنت",
++  noName: "عضو في الفريق",
++  remove: "إزالة",
++  removeConfirm: "إزالة {name} من هذا المتجر؟",
++  removeYes: "نعم، أزِل",
++  cancel: "إلغاء",
++  removed: "تمت إزالة {name}.",
++  noMembers: "لا أحد غيرك بعد. ادعُ مديرًا أو موظفًا من الأعلى.",
++  counterLink: "رابط الكاشير (دون تسجيل دخول): {n}",
++  former: "عضو سابق في الفريق: {n}",
++  loading: "جارٍ تحميل الفريق…",
++  error: "تعذّر تحميل الفريق. تحقق من الاتصال وحاول مرة أخرى.",
++  actionError: "لم ينجح ذلك. تحقق من الاتصال وحاول مرة أخرى.",
++  retry: "حاول مرة أخرى",
++};
++export const TEAM_STRINGS = { en: teamEn, ar: teamAr } as const satisfies Record<Lang, typeof teamEn>;
++
++/** JoinInvite: the page an invite link opens. */
++const joinEn = {
++  checking: "Checking the invite…",
++  invitedAs: "{shop} invited you as {role}",
++  signedOutLead: "Create an account or sign in, then you'll join the shop.",
++  createAccount: "Create an account",
++  haveAccount: "I have an account",
++  nameLabel: "Your name",
++  nameHint: "The owner sees it next to the requests you record.",
++  nameError: "Enter a name of up to 80 characters.",
++  join: "Join {shop}",
++  joining: "Joining…",
++  signedInAs: "Signed in as {email}.",
++  notYou: "Not you? Sign out",
++  invalidTitle: "This invite link doesn't work",
++  invalidBody: "Check you copied the whole link, or ask the owner for a new one.",
++  usedTitle: "This invite has already been used",
++  usedBody: "Each invite works once. Ask the owner of {shop} for a new link.",
++  expiredTitle: "This invite has expired",
++  expiredBody: "Invites last 7 days. Ask the owner of {shop} for a new link.",
++  notAllowed: "You can't join this shop with this account.",
++  signInAgain: "Your sign-in has ended. Sign in again, then open the link.",
++  error: "Couldn't reach the shop. Check the connection and try again.",
++  retry: "Try again",
++  home: "Go to the home page",
++  yourShops: "Go to your shops",
++  theShop: "the shop",
++};
++const joinAr: typeof joinEn = {
++  checking: "جارٍ التحقق من الدعوة…",
++  invitedAs: "دعاك {shop} للانضمام بدور {role}",
++  signedOutLead: "أنشئ حسابًا أو سجّل الدخول، ثم تنضم إلى المتجر.",
++  createAccount: "أنشئ حسابًا",
++  haveAccount: "لديّ حساب",
++  nameLabel: "اسمك",
++  nameHint: "يراه صاحب المتجر بجانب الطلبات التي تسجّلها.",
++  nameError: "أدخل اسمًا لا يزيد على 80 حرفًا.",
++  join: "انضم إلى {shop}",
++  joining: "جارٍ الانضمام…",
++  signedInAs: "مسجّل الدخول باسم {email}.",
++  notYou: "لست أنت؟ سجّل الخروج",
++  invalidTitle: "رابط الدعوة هذا لا يعمل",
++  invalidBody: "تأكد من نسخ الرابط كاملًا، أو اطلب رابطًا جديدًا من صاحب المتجر.",
++  usedTitle: "استُخدمت هذه الدعوة من قبل",
++  usedBody: "كل دعوة تعمل مرة واحدة. اطلب رابطًا جديدًا من صاحب {shop}.",
++  expiredTitle: "انتهت صلاحية هذه الدعوة",
++  expiredBody: "تبقى الدعوات صالحة 7 أيام. اطلب رابطًا جديدًا من صاحب {shop}.",
++  notAllowed: "لا يمكنك الانضمام إلى هذا المتجر بهذا الحساب.",
++  signInAgain: "انتهت جلسة الدخول. سجّل الدخول مرة أخرى ثم افتح الرابط.",
++  error: "تعذّر الوصول إلى المتجر. تحقق من الاتصال وحاول مرة أخرى.",
++  retry: "حاول مرة أخرى",
++  home: "انتقل إلى الصفحة الرئيسية",
++  yourShops: "انتقل إلى متاجرك",
++  theShop: "المتجر",
++};
++export const JOIN_STRINGS = { en: joinEn, ar: joinAr } as const satisfies Record<Lang, typeof joinEn>;
++
++/** "Owner", "Manager" or "Staff" in the chosen language. */
++export function roleLabel(lang: Lang, role: "owner" | "manager" | "staff"): string {
++  const t = STRINGS[lang];
++  return role === "owner" ? t.roleOwner : role === "manager" ? t.roleManager : t.roleStaff;
++}
+diff --git a/src/components/owner/team.css b/src/components/owner/team.css
+new file mode 100644
+index 0000000..43db71c
+--- /dev/null
++++ b/src/components/owner/team.css
+@@ -0,0 +1,37 @@
++/* Team page, staff home and the join page (slice D). */
++.team-stack { display: grid; gap: var(--gap); max-width: 760px; }
++.team-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 0; border-block-end: 1px solid var(--rule); min-height: var(--row-height); }
++.team-row:last-child { border-block-end: 0; }
++.team-row-main { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
++.team-row-name { font-weight: 500; overflow-wrap: anywhere; }
++.team-row-meta { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
++.team-row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
++.team-list { display: grid; }
++.team-extra { color: var(--muted); padding-block-start: 10px; }
++
++.invite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
++.invite-hints { display: grid; gap: 4px; margin-block-start: 10px; color: var(--muted); font-size: 13px; }
++.invite-link { margin-block-start: 16px; padding: 16px; border-radius: var(--radius-card); background: var(--raised); display: grid; gap: 10px; }
++.invite-link h3 { font-size: 14px; font-weight: 600; }
++.invite-url { font: 13px/20px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; word-break: break-all; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-control); user-select: all; }
++.invite-note { color: var(--muted); font-size: 13px; }
++.status-line { min-height: 20px; font-size: 13px; color: var(--muted); }
++
++.staff-hero { display: grid; gap: 12px; }
++.staff-count { font-size: 18px; line-height: 26px; font-weight: 500; }
++.staff-counter-url { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; word-break: break-all; }
++.staff-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
++.staff-ask-said { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
++.staff-ask-time { color: var(--muted); font-size: var(--fs-small); white-space: nowrap; }
++
++.team-loading { display: grid; gap: 12px; padding-block: 8px; }
++.team-loading span { display: block; height: 14px; border-radius: 4px; background: var(--raised); }
++
++.join-card { display: grid; gap: 16px; }
++.join-role { font-weight: 600; }
++.join-actions { display: grid; gap: 8px; }
++.join-signed-in { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
++
++@media (max-width: 480px) {
++  .invite-actions .button, .staff-actions .button { flex: 1 1 100%; }
++}
+diff --git a/src/components/report/ProofPanel.tsx b/src/components/report/ProofPanel.tsx
+new file mode 100644
+index 0000000..9ec1545
+--- /dev/null
++++ b/src/components/report/ProofPanel.tsx
+@@ -0,0 +1,117 @@
++"use client";
++import type { StockProof } from "@/lib/proof";
++import type { ReportItem } from "@/lib/report";
++import { dateIn } from "@/lib/i18n";
++import { useLang } from "@/components/i18n/useLang";
++import { STRINGS, itemName } from "./strings";
++
++/** One stocked item: when it was stocked and what requests did before and since. */
++export type ProofEntry = {
++  item: ReportItem;
++  /** When it was marked stocked (ISO). */
++  at: string;
++  /** Null when the before-and-after figures couldn't load. */
++  proof: StockProof | null;
++};
++
++type Props = {
++  entries: ProofEntry[];
++  /** The proof query hit its row limit: the before figures are cut short, so no percentages. */
++  truncated: boolean;
++  /** Owners, managers and the demo can unmark an item here. */
++  onUnstock?: (itemId: string) => void;
++};
++
++const STATUS_ORDER: Record<StockProof["status"], number> = { working: 0, "still-asked": 1, "no-baseline": 2, measuring: 3 };
++
++function rank(entry: ProofEntry): number {
++  return entry.proof ? STATUS_ORDER[entry.proof.status] : 4;
++}
++
++/** Working first, then the biggest drop; items still being measured and items without figures last. */
++function sortEntries(entries: ProofEntry[]): ProofEntry[] {
++  return [...entries].sort((a, b) => {
++    const byStatus = rank(a) - rank(b);
++    if (byStatus !== 0) return byStatus;
++    const changeA = a.proof?.change ?? Number.POSITIVE_INFINITY;
++    const changeB = b.proof?.change ?? Number.POSITIVE_INFINITY;
++    if (changeA !== changeB) return changeA < changeB ? -1 : 1;
++    return b.at.localeCompare(a.at);
++  });
++}
++
++/** "Since you stocked": measured before-and-after for every stocked item. Evidence, not a projection. */
++export function ProofPanel({ entries, truncated, onUnstock }: Props) {
++  const { lang } = useLang();
++  const t = STRINGS[lang].proof;
++  if (entries.length === 0) return null;
++  const sorted = sortEntries(entries);
++
++  let before = 0;
++  let after = 0;
++  let measured = 0;
++  if (!truncated) {
++    for (const entry of entries) {
++      const proof = entry.proof;
++      if (!proof || proof.perWeekAfter === null) continue;
++      if (proof.status !== "working" && proof.status !== "still-asked") continue;
++      before += proof.perWeekBefore;
++      after += proof.perWeekAfter;
++      measured += 1;
++    }
++  }
++  const roundedBefore = Math.round(before * 10) / 10;
++  const roundedAfter = Math.round(after * 10) / 10;
++  const headline =
++    measured === 0 ? null : after < before ? t.headlineFell(roundedBefore, roundedAfter) : t.headlineNotYet(roundedBefore, roundedAfter);
++
++  return (
++    <section className="panel proof-panel" aria-labelledby="proof-title">
++      <div className="panel-head">
++        <h2 id="proof-title">{t.title}</h2>
++        <span className="panel-meta">{t.meta}</span>
++      </div>
++      {headline && <p className="proof-headline">{headline}</p>}
++      <ul className="proof-list">
++        {sorted.map((entry) => {
++          const name = itemName(entry.item, lang);
++          const proof = entry.proof;
++          const status = proof?.status ?? null;
++          return (
++            <li key={entry.item.id} className="proof-row">
++              <div className="proof-main">
++                <p className="proof-name">
++                  <bdi>{name}</bdi>
++                  <span className="sub">{t.stockedOn(dateIn(lang, new Date(entry.at), { day: "numeric", month: "short" }))}</span>
++                </p>
++                <p className="proof-detail">{detail(entry, truncated, t)}</p>
++              </div>
++              <div className="proof-actions">
++                {status && (
++                  <span className={`pill proof-chip${status === "working" ? " is-good" : status === "still-asked" ? " is-bad" : ""}`}>
++                    {t.chip[status]}
++                  </span>
++                )}
++                {onUnstock && (
++                  <button type="button" className="stock-toggle is-stocked" aria-label={t.unstockAria(name)} onClick={() => onUnstock(entry.item.id)}>
++                    {t.unstock}
++                  </button>
++                )}
++              </div>
++            </li>
++          );
++        })}
++      </ul>
++    </section>
++  );
++}
++
++function detail(entry: ProofEntry, truncated: boolean, t: (typeof STRINGS)["en"]["proof"]): string {
++  const proof = entry.proof;
++  if (!proof) return t.failed;
++  if (proof.status === "measuring") return t.measuring(Math.max(0, Math.floor(proof.daysSince)));
++  if (truncated) return t.truncated;
++  if (proof.status === "no-baseline") return t.noBaseline;
++  if (proof.status === "still-asked") return t.stillAsked(proof.perWeekAfter ?? 0);
++  return t.working(proof.perWeekBefore, proof.perWeekAfter ?? 0, proof.change);
++}
+diff --git a/src/components/report/StockList.tsx b/src/components/report/StockList.tsx
+index 43293ad..113eef0 100644
+--- a/src/components/report/StockList.tsx
++++ b/src/components/report/StockList.tsx
+@@ -2,9 +2,11 @@
+ import { useState } from "react";
+ import { monthlyProjection, type ItemLine } from "@/lib/report";
+ import { money } from "@/lib/format";
++import type { StockProof } from "@/lib/proof";
+ import { useLang } from "@/components/i18n/useLang";
+-import type { Lang } from "@/lib/i18n";
++import { dateIn, isolate, type Lang } from "@/lib/i18n";
+ import { STRINGS } from "./stock-strings";
++import { percent } from "./strings";
+ 
+ const ROWS = 6;
+ 
+@@ -13,18 +15,28 @@ function displayName(item: ItemLine["item"], lang: Lang): string {
+   return lang === "ar" && item.name_ar ? item.name_ar : item.name_en;
+ }
+ 
++/** What the list needs to know about a stocked item. */
++export type StockedInfo = {
++  /** When it was marked stocked (ISO). */
++  at: string;
++  /** Before vs since; null when the figures couldn't load. */
++  proof: StockProof | null;
++  /** True when the proof query hit its row limit, so percentages can't be trusted. */
++  hidePercent: boolean;
++};
++
+ type Props = {
+   lines: ItemLine[];
+   currency: string;
+   canEdit: boolean;
+   margin?: number;
+-  stockedIds?: Set<string>;
++  stocked?: ReadonlyMap<string, StockedInfo>;
+   onToggleStocked?: (itemId: string) => void;
+   onPrice: (itemId: string, price: number | null) => Promise<string | null>;
+ };
+ 
+ /** Every item asked for this week, most money first, with the words customers actually used. */
+-export function StockList({ lines, currency, canEdit, margin, stockedIds, onToggleStocked, onPrice }: Props) {
++export function StockList({ lines, currency, canEdit, margin, stocked, onToggleStocked, onPrice }: Props) {
+   const { lang } = useLang();
+   const t = STRINGS[lang];
+   const [showAll, setShowAll] = useState(false);
+@@ -50,7 +62,8 @@ export function StockList({ lines, currency, canEdit, margin, stockedIds, onTogg
+       </div>
+       <ol className="stock-list">
+         {(showAll ? current : current.slice(0, ROWS)).map((line, index) => {
+-          const isStocked = stockedIds?.has(line.item.id) ?? false;
++          const info = stocked?.get(line.item.id);
++          const isStocked = info !== undefined;
+           return (
+           <li key={line.item.id} className={`stock-row${isStocked ? " is-stocked" : ""}`}>
+             <div className="stock-name">
+@@ -76,6 +89,12 @@ export function StockList({ lines, currency, canEdit, margin, stockedIds, onTogg
+                   )}
+                   <TrendBadge line={line} />
+                 </p>
++                {info && (
++                  <p className="sub stocked-note">
++                    <span>{t.stockedOn(dateIn(lang, new Date(info.at), { day: "numeric", month: "short" }))}</span>
++                    <ProofChip info={info} lang={lang} />
++                  </p>
++                )}
+                 <p className="said-as" aria-label={t.saidAria}>
+                   {line.saidAs.slice(0, 4).map((said) => (
+                     <span key={said} className="said">
+@@ -169,6 +188,23 @@ export function StockList({ lines, currency, canEdit, margin, stockedIds, onTogg
+   );
+ }
+ 
++/** "−83%" when measured, "measuring" while too new to tell; nothing without a baseline. */
++function ProofChip({ info, lang }: { info: StockedInfo; lang: Lang }) {
++  const t = STRINGS[lang];
++  const proof = info.proof;
++  if (!proof) return null;
++  if (proof.status === "measuring") return <span className="pill proof-chip">{t.chipMeasuring}</span>;
++  if (proof.change === null || info.hidePercent) return null;
++  const tone = proof.status === "working" ? " is-good" : " is-bad";
++  const text = percent(proof.change);
++  return (
++    <span className={`pill proof-chip num${tone}`} title={t.chipTitle}>
++      {lang === "ar" ? isolate(text) : text}
++      <span className="sr-only">: {t.chipTitle}</span>
++    </span>
++  );
++}
++
+ /** "Rising" or "New" in words, with the figures behind it for screen readers and on hover. */
+ function TrendBadge({ line }: { line: ItemLine }) {
+   const { lang } = useLang();
+diff --git a/src/components/report/WeekReport.tsx b/src/components/report/WeekReport.tsx
+index 631b2bc..a6dafc4 100644
+--- a/src/components/report/WeekReport.tsx
++++ b/src/components/report/WeekReport.tsx
+@@ -1,75 +1,96 @@
+ "use client";
+ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+ import { backend, visitorTag } from "@/lib/backend";
+-import { buildWeekReport, monthlyProjection, reportToCsv, type ReportAsk, type ReportItem } from "@/lib/report";
++import { buildWeekReport, monthlyProjection, reportToCsv, type ItemLine, type ReportAsk, type ReportItem } from "@/lib/report";
++import { recoveredMonthly, stockProof } from "@/lib/proof";
++import { can, type ShopRole } from "@/lib/team";
+ import { money } from "@/lib/format";
+ import type { Lang } from "@/lib/i18n";
+ import { useLang } from "@/components/i18n/useLang";
+ import { Briefing } from "./Briefing";
+ import { DayChart } from "./DayChart";
++import { ProofPanel, type ProofEntry } from "./ProofPanel";
+ import { ShareWeekButton } from "./ShareWeekButton";
+-import { StockList } from "./StockList";
++import { StockList, type StockedInfo } from "./StockList";
+ import { SupplierDialog } from "./SupplierDialog";
+ import { STRINGS, itemName } from "./strings";
+ import "./report.css";
+ 
+ export type ReportShop = { id: string; name: string; area: string | null; currency: string; counterCode: string; isDemo: boolean };
+ 
+-type Loaded = { items: ReportItem[]; asks: ReportAsk[]; at: Date };
++/** The asks behind the before-and-after figures for stocked items. */
++type ProofAsk = { item_id: string; created_at: string; matched_by: string | null };
++type ProofLoad = { ok: true; ids: ReadonlySet<string>; rows: ProofAsk[]; truncated: boolean } | { ok: false };
++
++type Loaded = { items: ReportItem[]; asks: ReportAsk[]; proof: ProofLoad | null; at: Date };
+ 
+ const POLL_MS = 10_000;
++const DAY_MS = 24 * 60 * 60 * 1000;
+ /** This week plus the 4 weeks before it, which the rising and new badges compare against. */
+ const HISTORY_DAYS = 36;
+ const ASK_LIMIT = 5000;
++/** The before window stockProof compares against, and the most proof rows read at once. */
++const PROOF_BEFORE_DAYS = 28;
++const PROOF_LIMIT = 5000;
+ const MARGIN_OPTIONS = [0.25, 0.35, 0.5, 1] as const;
+ 
+-export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boolean }) {
++/** The owner's week. Staff never see money: they get a line and the counter link instead. */
++export function WeekReport({ shop, role }: { shop: ReportShop; role: ShopRole | "demo" }) {
++  if (role === "staff") return <StaffNote shop={shop} />;
++  return <WeekBody shop={shop} role={role} />;
++}
++
++function StaffNote({ shop }: { shop: ReportShop }) {
++  const { lang } = useLang();
++  const t = STRINGS[lang];
++  return (
++    <section className="panel onboarding-panel">
++      <p className="onboarding-body">{t.staffOnly}</p>
++      <div className="onboarding-actions">
++        <a className="button button-primary" href={`/c/${shop.counterCode}`}>
++          {t.openCounter}
++        </a>
++      </div>
++    </section>
++  );
++}
++
++function withEntry(map: ReadonlyMap<string, string | null>, id: string, value: string | null): Map<string, string | null> {
++  const next = new Map(map);
++  next.set(id, value);
++  return next;
++}
++
++/** Drops an override, but only if it still holds the value this toggle set (a later toggle wins). */
++function withoutEntry(map: ReadonlyMap<string, string | null>, id: string, expected?: string | null): ReadonlyMap<string, string | null> {
++  if (!map.has(id)) return map;
++  if (expected !== undefined && map.get(id) !== expected) return map;
++  const next = new Map(map);
++  next.delete(id);
++  return next;
++}
++
++function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" | "demo" }) {
+   const [data, setData] = useState<Loaded | null>(null);
+   const [error, setError] = useState(false);
+   const [supplierOpen, setSupplierOpen] = useState(false);
+   const [margin, setMargin] = useState<number>(0.35);
+-  const [demoStockedIds, setDemoStockedIds] = useState<Set<string>>(() => new Set());
++  /** Stocked marks not (yet) in the loaded rows: the demo's in-memory toggles, or a real toggle in flight. */
++  const [stockOverrides, setStockOverrides] = useState<ReadonlyMap<string, string | null>>(() => new Map());
++  const [stockFailed, setStockFailed] = useState(false);
+   const [priceOverrides, setPriceOverrides] = useState<Record<string, { price: number | null; price_source: "owner" | "none" }>>({});
+   const me = useSyncExternalStore(noSubscribe, visitorTag, () => null);
++  const canEdit = role === "demo" ? true : can(role, "editPrices");
++  const canToggle = role === "demo" || can(role, "markStocked");
+ 
+-  const storedStockedRaw = useSyncExternalStore(
+-    subscribeStocked,
+-    () => (shop.isDemo ? null : readStockedRaw(shop.id)),
+-    () => null,
+-  );
+-  const storedStockedIds = useMemo(() => parseStockedIds(storedStockedRaw), [storedStockedRaw]);
+-  const stockedIds = shop.isDemo ? demoStockedIds : storedStockedIds;
+-
+-  const toggleStocked = useCallback(
+-    (itemId: string) => {
+-      if (shop.isDemo) {
+-        setDemoStockedIds((prev) => {
+-          const next = new Set(prev);
+-          if (next.has(itemId)) next.delete(itemId);
+-          else next.add(itemId);
+-          return next;
+-        });
+-        return;
+-      }
+-      const next = new Set(parseStockedIds(readStockedRaw(shop.id)));
+-      if (next.has(itemId)) next.delete(itemId);
+-      else next.add(itemId);
+-      try {
+-        localStorage.setItem(`missed-sales:stocked:${shop.id}`, JSON.stringify([...next]));
+-        window.dispatchEvent(new Event(STOCKED_EVENT));
+-      } catch {
+-        // Ignore storage errors.
+-      }
+-    },
+-    [shop.id, shop.isDemo],
+-  );
+   const { lang } = useLang();
+   const t = STRINGS[lang];
+ 
+-  const load = useCallback(async () => {
+-    const since = new Date(Date.now() - HISTORY_DAYS * 24 * 60 * 60 * 1000).toISOString();
++  /** Resolves true when fresh rows arrived. */
++  const load = useCallback(async (): Promise<boolean> => {
++    const since = new Date(Date.now() - HISTORY_DAYS * DAY_MS).toISOString();
+     const [items, asks] = await Promise.all([
+-      backend().from("items").select("id, name_en, name_ar, price, price_source, known_words").eq("shop_id", shop.id),
++      backend().from("items").select("id, name_en, name_ar, price, price_source, known_words, stocked_at").eq("shop_id", shop.id),
+       backend()
+         .from("asks")
+         .select("id, item_id, said, via, matched_by, visitor, created_at")
+@@ -80,14 +101,33 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+     ]);
+     if (items.error || asks.error) {
+       setError(true);
+-      return;
++      return false;
++    }
++    const loadedItems = (items.data as ReportItem[]).map((item) => ({ ...item, price: item.price === null ? null : Number(item.price) }));
++
++    let proof: ProofLoad | null = null;
++    const stocked = loadedItems.filter((item) => item.stocked_at);
++    if (stocked.length > 0) {
++      const ids = stocked.map((item) => item.id);
++      const earliest = Math.min(...stocked.map((item) => new Date(item.stocked_at as string).getTime()));
++      const rows = await backend()
++        .from("asks")
++        .select("item_id, created_at, matched_by")
++        .in("item_id", ids)
++        .gte("created_at", new Date(earliest - PROOF_BEFORE_DAYS * DAY_MS).toISOString())
++        .order("created_at", { ascending: false })
++        .limit(PROOF_LIMIT);
++      if (rows.error) {
++        proof = { ok: false };
++      } else {
++        const list = (rows.data ?? []) as unknown as ProofAsk[];
++        proof = { ok: true, ids: new Set(ids), rows: list, truncated: list.length >= PROOF_LIMIT };
++      }
+     }
++
+     setError(false);
+-    setData({
+-      items: (items.data as ReportItem[]).map((item) => ({ ...item, price: item.price === null ? null : Number(item.price) })),
+-      asks: asks.data as ReportAsk[],
+-      at: new Date(),
+-    });
++    setData({ items: loadedItems, asks: asks.data as ReportAsk[], proof, at: new Date() });
++    return true;
+   }, [shop.id]);
+ 
+   useEffect(() => {
+@@ -105,38 +145,100 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+ 
+   const effectiveItems = useMemo(() => {
+     if (!data) return null;
+-    if (Object.keys(priceOverrides).length === 0) return data.items;
++    if (Object.keys(priceOverrides).length === 0 && stockOverrides.size === 0) return data.items;
+     return data.items.map((item) => {
+-      const override = priceOverrides[item.id];
+-      return override ? { ...item, ...override } : item;
++      const price = priceOverrides[item.id];
++      const stocked = stockOverrides.has(item.id);
++      if (!price && !stocked) return item;
++      return { ...item, ...price, ...(stocked ? { stocked_at: stockOverrides.get(item.id) ?? null } : {}) };
+     });
+-  }, [data, priceOverrides]);
++  }, [data, priceOverrides, stockOverrides]);
+ 
+   const report = useMemo(() => (data && effectiveItems ? buildWeekReport(effectiveItems, data.asks, data.at, { historyComplete: data.asks.length < ASK_LIMIT }) : null), [data, effectiveItems]);
+ 
+-  const { monthlyProfit, recoveredMonthly, stillLosingMonthly, hasStocked } = useMemo(() => {
+-    if (!report) return { monthlyProfit: null, recoveredMonthly: 0, stillLosingMonthly: 0, hasStocked: false };
++  const truncated = data?.proof?.ok === true && data.proof.truncated;
++
++  /** One entry per stocked item, from the items themselves: a stocked item that dropped out of the week still counts. */
++  const proofEntries = useMemo((): ProofEntry[] => {
++    if (!data || !effectiveItems) return [];
++    const entries: ProofEntry[] = [];
++    for (const item of effectiveItems) {
++      const at = item.stocked_at;
++      if (!at) continue;
++      const stockedAt = new Date(at);
++      const stored = data.items.find((row) => row.id === item.id)?.stocked_at ?? null;
++      let source: readonly { item_id: string; created_at: string; matched_by?: string | null }[] | null;
++      if (stored === at && data.proof?.ok && data.proof.ids.has(item.id)) source = data.proof.rows;
++      else if (stored === at && data.proof && !data.proof.ok) source = null;
++      // Marked here and not reloaded yet (or the demo's in-memory mark): the week's asks cover it, and it shows "measuring".
++      else source = data.asks;
++      if (!source) {
++        entries.push({ item, at, proof: null });
++        continue;
++      }
++      // The demo proves itself with its seeded rows only, so visitors' test asks don't skew it.
++      const times = source
++        .filter((row) => row.item_id === item.id && (!shop.isDemo || row.matched_by === "seed"))
++        .map((row) => new Date(row.created_at));
++      const now = new Date(Math.max(data.at.getTime(), stockedAt.getTime()));
++      entries.push({ item, at, proof: stockProof(stockedAt, times, now) });
++    }
++    return entries;
++  }, [data, effectiveItems, shop.isDemo]);
++
++  const stockedInfo = useMemo(() => {
++    const map = new Map<string, StockedInfo>();
++    for (const entry of proofEntries) map.set(entry.item.id, { at: entry.at, proof: entry.proof, hidePercent: truncated });
++    return map;
++  }, [proofEntries, truncated]);
++
++  /** Stocked items are out of "stock these first": the finding, the briefing and the supplier list. */
++  const openLines = useMemo(() => (report ? report.lines.filter((line) => !stockedInfo.has(line.item.id)) : []), [report, stockedInfo]);
++  const shownReport = useMemo(
++    () => (report ? { ...report, stockFirst: report.stockFirst.filter((line: ItemLine) => !stockedInfo.has(line.item.id)) } : null),
++    [report, stockedInfo],
++  );
++
++  const { monthlyProfit, recoveredTotal, stillLosingMonthly, hasStocked } = useMemo(() => {
++    if (!report) return { monthlyProfit: null, recoveredTotal: 0, stillLosingMonthly: 0, hasStocked: false };
+     let total = 0;
+-    let recovered = 0;
+     let stillLosing = 0;
+-    let anyStocked = false;
+     for (const line of report.lines) {
+       const proj = monthlyProjection(line.asks, line.item.price, margin) ?? 0;
+       total += proj;
+-      if (stockedIds.has(line.item.id)) {
+-        anyStocked = true;
+-        recovered += proj;
+-      } else {
+-        stillLosing += proj;
+-      }
++      if (!stockedInfo.has(line.item.id)) stillLosing += proj;
++    }
++    // Demand now served: the measured drop in requests since stocking, as money.
++    let recovered = 0;
++    for (const entry of proofEntries) {
++      if (entry.proof) recovered += recoveredMonthly(entry.proof, entry.item.price, margin) ?? 0;
+     }
+     return {
+       monthlyProfit: Math.round(total),
+-      recoveredMonthly: Math.round(recovered),
++      recoveredTotal: Math.round(recovered),
+       stillLosingMonthly: Math.round(stillLosing),
+-      hasStocked: anyStocked,
++      hasStocked: proofEntries.length > 0,
+     };
+-  }, [report, margin, stockedIds]);
++  }, [report, margin, stockedInfo, proofEntries]);
++
++  async function toggleStocked(itemId: string) {
++    const current = effectiveItems?.find((item) => item.id === itemId);
++    if (!current) return;
++    const on = !current.stocked_at;
++    const optimistic = on ? new Date().toISOString() : null;
++    setStockFailed(false);
++    setStockOverrides((prev) => withEntry(prev, itemId, optimistic));
++    if (shop.isDemo) return;
++    const { data: stockedAt, error: rpcError } = await backend().rpc("set_item_stocked", { p_item: itemId, p_on: on });
++    if (rpcError) {
++      setStockOverrides((prev) => withoutEntry(prev, itemId, optimistic));
++      setStockFailed(true);
++      return;
++    }
++    const confirmed = on ? (typeof stockedAt === "string" ? stockedAt : optimistic) : null;
++    setStockOverrides((prev) => (prev.get(itemId) === optimistic ? withEntry(prev, itemId, confirmed) : prev));
++    if (await load()) setStockOverrides((prev) => withoutEntry(prev, itemId, confirmed));
++  }
+ 
+   async function setPrice(itemId: string, price: number | null): Promise<string | null> {
+     if (shop.isDemo) {
+@@ -179,7 +281,7 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+       <header className="title-row">
+         <div>
+           <h1>{t.title(shop.name)}</h1>
+-          <p className="finding">{report ? <FindingSentence report={report} currency={shop.currency} lang={lang} /> : error ? t.finding.failed : t.finding.loading}</p>
++          <p className="finding">{shownReport ? <FindingSentence report={shownReport} currency={shop.currency} lang={lang} /> : error ? t.finding.failed : t.finding.loading}</p>
+         </div>
+         <div className="title-actions">
+           <a className="button" href={counterHref}>
+@@ -189,7 +291,7 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+           <button className="button" type="button" disabled={!report || report.lines.length === 0} onClick={exportCsv}>
+             {t.exportCsv}
+           </button>
+-          <button className="button button-primary" type="button" disabled={!report || report.asks === 0} onClick={() => setSupplierOpen(true)}>
++          <button className="button button-primary" type="button" disabled={!report || !openLines.some((line) => line.asks > 0)} onClick={() => setSupplierOpen(true)}>
+             {t.sendSupplier}
+           </button>
+         </div>
+@@ -199,13 +301,24 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+         <div className="panel report-error" role="alert">
+           <p className="error-block">
+             {t.loadFailed} {data ? t.showingFrom(clock(data.at)) : ""}
+-            <button type="button" className="button-text button" onClick={load}>
++            <button type="button" className="button-text button" onClick={() => void load()}>
+               {t.retry}
+             </button>
+           </p>
+         </div>
+       )}
+ 
++      {stockFailed && (
++        <div className="panel report-error" role="alert">
++          <p className="error-block">
++            {t.stockFailed}
++            <button type="button" className="button-text button" onClick={() => setStockFailed(false)}>
++              {t.dismiss}
++            </button>
++          </p>
++        </div>
++      )}
++
+       <section className="kpis panel" aria-label={t.kpis.label}>
+         <Kpi label={t.kpis.lost} lead value={report ? <span className="money hue-figure" dir="ltr"><span className="unit-before">{shop.currency}</span> {money(report.lost)}</span> : null} sub={report ? t.change(report.lost, report.lostBefore, `${shop.currency} `) : null} badWhenUp />
+         <Kpi label={t.kpis.asks} value={report ? <span className="num">{report.asks}</span> : null} sub={report ? t.change(report.asks, report.asksBefore) : null} badWhenUp />
+@@ -215,9 +328,11 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+             {hasStocked ? (
+               <>
+                 <div className="margin-metric">
+-                  <span className="kpi-label">{margin < 1 ? t.margin.recoveredProfit : t.margin.recoveredRevenue}</span>
++                  <span className="kpi-label">
++                    {margin < 1 ? t.margin.recoveredProfit : t.margin.recoveredRevenue} <span className="sub">{t.estimate}</span>
++                  </span>
+                   <span className="margin-value money is-recovered" dir="ltr">
+-                    <span className="unit-before">{shop.currency}</span> {money(recoveredMonthly)}
++                    <span className="unit-before">{shop.currency}</span> {money(recoveredTotal)}
+                   </span>
+                 </div>
+                 <div className="margin-metric">
+@@ -259,14 +374,16 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+         </div>
+       </section>
+ 
+-      {report ? (
+-        report.asks + report.asksBefore > 0 && <Briefing report={report} currency={shop.currency} />
++      {shownReport ? (
++        shownReport.asks + shownReport.asksBefore > 0 && <Briefing report={shownReport} currency={shop.currency} />
+       ) : (
+         <section className="panel briefing-loading" aria-label={t.briefing.title}>
+           <LoadingRows rows={3} />
+         </section>
+       )}
+ 
++      {hasStocked && <ProofPanel entries={proofEntries} truncated={truncated} onUnstock={canToggle ? toggleStocked : undefined} />}
++
+       {report && report.asks === 0 && report.asksBefore === 0 ? (
+         <section className="panel onboarding-panel" aria-labelledby="onboarding-title">
+           <h2 id="onboarding-title">{t.onboarding.title}</h2>
+@@ -291,7 +408,7 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+               <h2 id="stock-title">{t.stock.title}</h2>
+               <span className="panel-meta">{t.stock.meta}</span>
+             </div>
+-            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stockedIds={stockedIds} onToggleStocked={toggleStocked} onPrice={setPrice} /> : <LoadingRows rows={6} />}
++            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stocked={stockedInfo} onToggleStocked={canToggle ? toggleStocked : undefined} onPrice={setPrice} /> : <LoadingRows rows={6} />}
+           </section>
+ 
+           <div className="side-column">
+@@ -335,7 +452,7 @@ export function WeekReport({ shop, canEdit }: { shop: ReportShop; canEdit: boole
+       )}
+ 
+       {supplierOpen && report && (
+-        <SupplierDialog shopName={shop.name} lines={report.lines} onClose={() => setSupplierOpen(false)} />
++        <SupplierDialog shopName={shop.name} lines={openLines} onClose={() => setSupplierOpen(false)} />
+       )}
+     </>
+   );
+@@ -403,33 +520,3 @@ function LoadingRows({ rows }: { rows: number }) {
+ function noSubscribe() {
+   return () => {};
+ }
+-
+-const STOCKED_EVENT = "missed-sales:stocked";
+-
+-function subscribeStocked(onChange: () => void) {
+-  window.addEventListener(STOCKED_EVENT, onChange);
+-  window.addEventListener("storage", onChange);
+-  return () => {
+-    window.removeEventListener(STOCKED_EVENT, onChange);
+-    window.removeEventListener("storage", onChange);
+-  };
+-}
+-
+-function readStockedRaw(shopId: string): string | null {
+-  try {
+-    return localStorage.getItem(`missed-sales:stocked:${shopId}`);
+-  } catch {
+-    return null;
+-  }
+-}
+-
+-function parseStockedIds(raw: string | null): Set<string> {
+-  if (!raw) return new Set();
+-  try {
+-    const parsed = JSON.parse(raw);
+-    if (Array.isArray(parsed)) return new Set(parsed.filter((id): id is string => typeof id === "string"));
+-  } catch {
+-    // Ignore malformed storage data.
+-  }
+-  return new Set();
+-}
+diff --git a/src/components/report/report.css b/src/components/report/report.css
+index d10ca8f..35a8c47 100644
+--- a/src/components/report/report.css
++++ b/src/components/report/report.css
+@@ -243,3 +243,22 @@
+   .stock-toggle { min-height: 36px; padding: 0 12px; font-size: 12px; }
+   .margin-metric + .margin-metric { padding-inline-start: 0; border-inline-start: 0; }
+ }
++
++/* Stock proof: before vs since stocking, measured */
++.proof-panel { margin-block-end: var(--gap); }
++.proof-headline { font-size: 16px; line-height: 24px; font-weight: 500; margin-block-end: 6px; max-width: 72ch; overflow-wrap: anywhere; }
++.proof-list { list-style: none; margin: 0; padding: 0; display: grid; }
++.proof-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 0; border-block-end: 1px solid var(--rule); }
++.proof-row:last-child { border-block-end: 0; }
++.proof-main { flex: 1 1 260px; min-width: 0; display: grid; gap: 2px; }
++.proof-name { font-weight: 500; font-size: 15px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; overflow-wrap: anywhere; }
++.proof-detail { color: var(--muted); font-size: 14px; line-height: 20px; max-width: 72ch; overflow-wrap: anywhere; }
++.proof-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
++.proof-actions .stock-toggle { margin-block-start: 0; }
++.proof-chip.is-good { background: #e8f5ee; color: #1e5c3e; }
++.proof-chip.is-bad { background: var(--pill-negative-bg); color: var(--pill-negative-ink); }
++.stocked-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-block-start: 4px; }
++.stock-row.is-stocked .stocked-note { text-decoration: none; }
++@media (max-width: 720px) {
++  .proof-main { flex-basis: 100%; }
++}
+diff --git a/src/components/report/stock-strings.ts b/src/components/report/stock-strings.ts
+index 9e3ea2a..ded394b 100644
+--- a/src/components/report/stock-strings.ts
++++ b/src/components/report/stock-strings.ts
+@@ -49,6 +49,9 @@ const en = {
+   save: "Save",
+   markStocked: "Mark stocked",
+   stocked: "Stocked ✓",
++  stockedOn: (date: string) => `Stocked ${date}`,
++  chipMeasuring: "measuring",
++  chipTitle: "Requests a week since stocking, against the 4 weeks before",
+   // ShareWeekButton: the labels and status only; the picture itself stays English.
+   share: "Share this week",
+   making: "Making the picture…",
+@@ -106,6 +109,9 @@ const ar: typeof en = {
+   save: "حفظ",
+   markStocked: "تحديد كمُوفَّر",
+   stocked: "تم التوفير ✓",
++  stockedOn: (date: string) => `وُفّر في ${date}`,
++  chipMeasuring: "قيد القياس",
++  chipTitle: "الطلبات أسبوعيًا منذ التوفير، مقارنةً بالأسابيع الأربعة السابقة",
+   share: "شارك هذا الأسبوع",
+   making: "جارٍ تجهيز الصورة…",
+   saved: (fileName: string) => `حُفظت الصورة ${isolate(fileName)} في مجلد التنزيلات.`,
+diff --git a/src/components/report/strings.ts b/src/components/report/strings.ts
+index bee4115..d339f3e 100644
+--- a/src/components/report/strings.ts
++++ b/src/components/report/strings.ts
+@@ -58,6 +58,27 @@ function timeAgoAr(iso: string, now = Date.now()): string {
+   return days === 1 ? "أمس" : `منذ ${countOf("ar", days, DAYS)}`;
+ }
+ 
++/** A weekly rate: "3", "3.5". Latin digits, at most one decimal. */
++function rate(n: number): string {
++  return n.toLocaleString("en-US", { maximumFractionDigits: 1 });
++}
++
++/** "−83%" or "+20%", with a true minus sign. */
++export function percent(change: number): string {
++  const whole = Math.round(change * 100);
++  return `${whole < 0 ? "−" : whole > 0 ? "+" : ""}${Math.abs(whole)}%`;
++}
++
++/** "3 طلبات" for whole numbers; "3.5 طلب" for fractions, which Arabic counts in the singular. */
++function requestsAr(n: number): string {
++  return Number.isInteger(n) ? countOf("ar", n, REQUESTS) : `${rate(n)} طلب`;
++}
++
++/** "3 مرات" for whole numbers; "3.5 مرة" for fractions. */
++function timesAr(n: number): string {
++  return Number.isInteger(n) ? countOf("ar", n, TIMES) : `${rate(n)} مرة`;
++}
++
+ const en = {
+   title: (shop: string) => `${shop}: the last 7 days`,
+   finding: {
+@@ -149,6 +170,28 @@ const en = {
+     printQr: "Print counter QR card",
+     tryCounter: "Record first test ask",
+   },
++  stockFailed: "Couldn't update the stocked mark. Check you're signed in, then try again.",
++  dismiss: "Dismiss",
++  estimate: "(estimate)",
++  staffOnly: "The week's figures are for the owner and managers. You record requests at the counter.",
++  proof: {
++    title: "Since you stocked",
++    meta: "Requests a week, before and since",
++    headlineFell: (before: number, after: number) => `Requests for stocked items fell from ${rate(before)} to ${rate(after)} a week.`,
++    headlineNotYet: (before: number, after: number) =>
++      `Requests for stocked items haven't fallen yet: ${rate(before)} a week before, ${rate(after)} since.`,
++    stockedOn: (date: string) => `stocked ${date}`,
++    working: (before: number, after: number, change: number | null) =>
++      `${rate(before)} ${before === 1 ? "request" : "requests"} a week before, ${rate(after)} since${change === null ? "" : ` (${percent(change)})`}.`,
++    stillAsked: (after: number) => `Still asked for ${rate(after)} a week since stocking. Check it's on the shelf and staff know.`,
++    measuring: (days: number) => (days < 1 ? "Measuring — started today." : `Measuring — ${plural(days, "day")} so far.`),
++    noBaseline: "No requests in the 4 weeks before stocking, so there's nothing to compare it with.",
++    truncated: "Not enough history loaded to compare.",
++    failed: "Couldn't load the before-and-after figures.",
++    unstock: "Unmark",
++    unstockAria: (name: string) => `Unmark ${name} as stocked`,
++    chip: { working: "Working", "still-asked": "Still asked", measuring: "Measuring", "no-baseline": "No baseline" },
++  },
+ };
+ 
+ const ar: typeof en = {
+@@ -240,6 +283,28 @@ const ar: typeof en = {
+     printQr: "اطبع بطاقة QR للكاشير",
+     tryCounter: "سجّل أول طلب تجريبي",
+   },
++  stockFailed: "تعذّر تحديث حالة التوفير. تأكّد من أنك مسجّل الدخول، ثم حاول مرة أخرى.",
++  dismiss: "إغلاق",
++  estimate: "(تقدير)",
++  staffOnly: "أرقام الأسبوع خاصة بالمالك والمديرين. دورك تسجيل الطلبات على الكاشير.",
++  proof: {
++    title: "منذ أن وفّرتها",
++    meta: "الطلبات أسبوعيًا، قبل التوفير وبعده",
++    headlineFell: (before: number, after: number) => `انخفضت طلبات الأصناف التي وفّرتها من ${rate(before)} إلى ${rate(after)} أسبوعيًا.`,
++    headlineNotYet: (before: number, after: number) =>
++      `لم تنخفض طلبات الأصناف التي وفّرتها بعد: ${rate(before)} أسبوعيًا قبل التوفير، و${rate(after)} منذ ذلك.`,
++    stockedOn: (date: string) => `وُفّر في ${date}`,
++    working: (before: number, after: number, change: number | null) =>
++      `${requestsAr(before)} أسبوعيًا قبل التوفير، و${rate(after)} منذ ذلك${change === null ? "" : ` (${isolate(percent(change))})`}.`,
++    stillAsked: (after: number) => `لا يزال يُطلب ${timesAr(after)} أسبوعيًا منذ توفيره. تأكّد من وجوده على الرف ومن أن الموظفين يعرفون ذلك.`,
++    measuring: (days: number) => (days < 1 ? "جارٍ القياس — بدأ اليوم." : `جارٍ القياس — ${countOf("ar", days, DAYS)} حتى الآن.`),
++    noBaseline: "لم يُطلب في الأسابيع الأربعة التي سبقت توفيره، فلا شيء للمقارنة به.",
++    truncated: "لم يُحمَّل سجلّ كافٍ للمقارنة.",
++    failed: "تعذّر تحميل أرقام ما قبل التوفير وبعده.",
++    unstock: "إلغاء التوفير",
++    unstockAria: (name: string) => `إلغاء تحديد ${name} كمُوفَّر`,
++    chip: { working: "ينجح", "still-asked": "لا يزال يُطلب", measuring: "قيد القياس", "no-baseline": "بلا مقارنة" },
++  },
+ };
+ 
+ export const STRINGS = { en, ar } as const satisfies Record<Lang, typeof en>;
+diff --git a/src/lib/proof.test.ts b/src/lib/proof.test.ts
+new file mode 100644
+index 0000000..69805bb
+--- /dev/null
++++ b/src/lib/proof.test.ts
+@@ -0,0 +1,137 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { recoveredMonthly, stockProof } from "./proof.ts";
++import { WEEKS_PER_MONTH } from "./report.ts";
++
++const DAY = 24 * 60 * 60 * 1000;
++const stockedAt = new Date(Date.UTC(2026, 11, 1, 12));
++const at = (days: number) => new Date(stockedAt.getTime() + days * DAY);
++/** `count` asks spread evenly over the `days` days before stocking, the first exactly `days` days before. */
++const before = (count: number, days: number) => Array.from({ length: count }, (_, i) => at(-days + (i * days) / count));
++
++test("measuring while fewer than 3 days have passed", () => {
++  const p = stockProof(stockedAt, [...before(12, 28), at(1)], at(2));
++  assert.equal(p.status, "measuring");
++  assert.equal(p.perWeekAfter, null);
++  assert.equal(p.change, null);
++  assert.equal(p.asksBefore, 12);
++  assert.equal(p.asksAfter, 1);
++  assert.equal(p.perWeekBefore, 3);
++  assert.equal(p.daysSince, 2);
++});
++
++test("working: 3 a week before, 0.5 a week since (−83%)", () => {
++  const p = stockProof(stockedAt, [...before(12, 28), at(5)], at(14));
++  assert.equal(p.status, "working");
++  assert.equal(p.perWeekBefore, 3);
++  assert.equal(p.perWeekAfter, 0.5);
++  assert.equal(p.change, -0.83);
++  assert.equal(p.daysSince, 14);
++});
++
++test("still asked when the rate didn't halve", () => {
++  const after = Array.from({ length: 4 }, (_, i) => at(1 + i * 3));
++  const p = stockProof(stockedAt, [...before(12, 28), ...after], at(14));
++  assert.equal(p.status, "still-asked");
++  assert.equal(p.perWeekAfter, 2);
++  assert.equal(p.change, -0.33);
++});
++
++test("exactly half counts as working", () => {
++  const p = stockProof(stockedAt, [...before(8, 28), at(1), at(2), at(3), at(4)], at(14));
++  assert.equal(p.perWeekBefore, 2);
++  assert.equal(p.perWeekAfter, 2);
++  assert.equal(p.status, "still-asked");
++  const half = stockProof(stockedAt, [...before(8, 28), at(1), at(2)], at(14));
++  assert.equal(half.perWeekAfter, 1);
++  assert.equal(half.status, "working");
++  assert.equal(half.change, -0.5);
++});
++
++test("no asks before: no-baseline, change null, after rate still measured", () => {
++  const p = stockProof(stockedAt, [at(1), at(2)], at(7));
++  assert.equal(p.status, "no-baseline");
++  assert.equal(p.change, null);
++  assert.equal(p.perWeekBefore, 0);
++  assert.equal(p.perWeekAfter, 2);
++});
++
++test("no-baseline before 3 days: after rate still null", () => {
++  const p = stockProof(stockedAt, [at(1)], at(1));
++  assert.equal(p.status, "no-baseline");
++  assert.equal(p.perWeekAfter, null);
++});
++
++test("short history: span clamps to 7 days", () => {
++  const p = stockProof(stockedAt, [at(-2), at(-1)], at(10));
++  assert.equal(p.asksBefore, 2);
++  assert.equal(p.perWeekBefore, 2);
++});
++
++test("history shorter than the window but over 7 days uses the span from the first ask", () => {
++  const p = stockProof(stockedAt, before(7, 14), at(10));
++  assert.equal(p.perWeekBefore, 3.5);
++});
++
++test("asks older than the window are ignored", () => {
++  const p = stockProof(stockedAt, [at(-40), ...before(4, 28)], at(10));
++  assert.equal(p.asksBefore, 4);
++  assert.equal(p.perWeekBefore, 1);
++});
++
++test("an ask exactly at stocking counts as after; one at now counts, later ones don't", () => {
++  const now = at(7);
++  const p = stockProof(stockedAt, [...before(4, 28), stockedAt, now, at(8)], now);
++  assert.equal(p.asksBefore, 4);
++  assert.equal(p.asksAfter, 2);
++});
++
++test("status and change use unrounded rates", () => {
++  // before: 10 in 28 days = 2.5/wk; after: 1 in 5.6 days = 1.25/wk → exactly half → working.
++  const p = stockProof(stockedAt, [...before(10, 28), at(1)], at(5.6));
++  assert.equal(p.status, "working");
++  assert.equal(p.change, -0.5);
++  assert.equal(p.perWeekAfter, 1.3);
++  assert.equal(p.daysSince, 5.6);
++});
++
++test("options change the windows", () => {
++  const p = stockProof(stockedAt, [...before(2, 14), at(1)], at(1), { beforeDays: 14, minAfterDays: 1 });
++  assert.equal(p.perWeekBefore, 1);
++  assert.equal(p.perWeekAfter, 7);
++  assert.equal(p.status, "still-asked");
++});
++
++test("now before stocking: daysSince 0, measuring", () => {
++  const p = stockProof(stockedAt, before(4, 28), at(-1));
++  assert.equal(p.daysSince, 0);
++  assert.equal(p.status, "measuring");
++});
++
++test("invalid dates are skipped", () => {
++  const p = stockProof(stockedAt, [new Date(Number.NaN), ...before(4, 28)], at(10));
++  assert.equal(p.asksBefore, 4);
++});
++
++test("recoveredMonthly: measured drop × price × weeks a month × margin", () => {
++  const p = stockProof(stockedAt, [...before(12, 28), at(5)], at(14));
++  assert.equal(recoveredMonthly(p, 100, 0.5), Math.round(2.5 * 100 * WEEKS_PER_MONTH * 0.5 * 100) / 100);
++  assert.equal(recoveredMonthly(p, 100, 1), 1075);
++});
++
++test("recoveredMonthly: null without a price", () => {
++  const p = stockProof(stockedAt, [...before(12, 28), at(5)], at(14));
++  assert.equal(recoveredMonthly(p, null, 0.5), null);
++});
++
++test("recoveredMonthly: 0 while measuring or with no baseline", () => {
++  assert.equal(recoveredMonthly(stockProof(stockedAt, before(12, 28), at(1)), 100, 0.5), 0);
++  assert.equal(recoveredMonthly(stockProof(stockedAt, [at(1)], at(10)), 100, 0.5), 0);
++});
++
++test("recoveredMonthly: never negative when requests rose", () => {
++  const after = Array.from({ length: 10 }, (_, i) => at(1 + i));
++  const p = stockProof(stockedAt, [...before(4, 28), ...after], at(14));
++  assert.equal(p.status, "still-asked");
++  assert.equal(recoveredMonthly(p, 100, 0.5), 0);
++});
+diff --git a/src/lib/proof.ts b/src/lib/proof.ts
+new file mode 100644
+index 0000000..541927d
+--- /dev/null
++++ b/src/lib/proof.ts
+@@ -0,0 +1,107 @@
++// What happened to requests for an item after the shop stocked it: measured, not projected.
++import { monthlyProjection } from "./report.ts";
++
++export type ProofStatus = "measuring" | "working" | "still-asked" | "no-baseline";
++
++export type StockProof = {
++  stockedAt: Date;
++  /** Fractional days since stocking (never negative). Floor it for display. */
++  daysSince: number;
++  asksBefore: number;
++  asksAfter: number;
++  /** Requests a week before stocking, 1 decimal. */
++  perWeekBefore: number;
++  /** Requests a week since stocking, 1 decimal; null while fewer than minAfterDays have passed. */
++  perWeekAfter: number | null;
++  /** (after − before) ÷ before, 2 decimals (−0.83 is an 83% drop); null while measuring or with no baseline. */
++  change: number | null;
++  status: ProofStatus;
++};
++
++export type StockProofOptions = {
++  /** How far back before stocking to look. Default 28. */
++  beforeDays?: number;
++  /** Days after stocking before the after-rate counts. Default 3. */
++  minAfterDays?: number;
++};
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++/** A short history is still measured over at least this many days, so one recent request isn't "7 a week". */
++const MIN_SPAN_DAYS = 7;
++/** "Working" means the weekly rate at least halved. */
++const WORKING_RATIO = 0.5;
++
++function round(value: number, places: number): number {
++  const f = 10 ** places;
++  return Math.round(value * f) / f;
++}
++
++export function stockProof(
++  stockedAt: Date,
++  askTimes: readonly Date[],
++  now: Date,
++  opts: StockProofOptions = {},
++): StockProof {
++  const beforeDays = opts.beforeDays ?? 28;
++  const minAfterDays = opts.minAfterDays ?? 3;
++  const stocked = stockedAt.getTime();
++  const windowStart = stocked - beforeDays * DAY_MS;
++  const end = now.getTime();
++
++  let asksBefore = 0;
++  let asksAfter = 0;
++  let firstBefore = Infinity;
++  for (const at of askTimes) {
++    const t = at.getTime();
++    if (!Number.isFinite(t)) continue;
++    if (t >= windowStart && t < stocked) {
++      asksBefore++;
++      if (t < firstBefore) firstBefore = t;
++    } else if (t >= stocked && t <= end) {
++      asksAfter++;
++    }
++  }
++
++  const daysSince = Math.max(0, (end - stocked) / DAY_MS);
++
++  let spanDays = beforeDays;
++  if (asksBefore > 0 && firstBefore > windowStart) {
++    spanDays = Math.min(beforeDays, Math.max(MIN_SPAN_DAYS, (stocked - firstBefore) / DAY_MS));
++  }
++  const rateBefore = asksBefore === 0 || spanDays <= 0 ? 0 : asksBefore / (spanDays / 7);
++
++  const measured = daysSince >= minAfterDays;
++  const rateAfter = measured ? asksAfter / (Math.max(daysSince, 1) / 7) : null;
++
++  let status: ProofStatus;
++  let change: number | null = null;
++  if (asksBefore === 0) {
++    status = "no-baseline";
++  } else if (rateAfter === null) {
++    status = "measuring";
++  } else {
++    status = rateAfter <= WORKING_RATIO * rateBefore ? "working" : "still-asked";
++    change = round((rateAfter - rateBefore) / rateBefore, 2);
++  }
++
++  return {
++    stockedAt,
++    daysSince,
++    asksBefore,
++    asksAfter,
++    perWeekBefore: round(rateBefore, 1),
++    perWeekAfter: rateAfter === null ? null : round(rateAfter, 1),
++    change,
++    status,
++  };
++}
++
++/**
++ * Money a month the stocked item now earns from demand it used to turn away: the measured drop in weekly
++ * requests, projected like the rest of the report. null without a price; 0 until there is a measured drop.
++ */
++export function recoveredMonthly(proof: StockProof, price: number | null, margin: number): number | null {
++  if (price === null) return null;
++  if (proof.status === "measuring" || proof.status === "no-baseline" || proof.perWeekAfter === null) return 0;
++  return monthlyProjection(Math.max(0, proof.perWeekBefore - proof.perWeekAfter), price, margin);
++}
+diff --git a/src/lib/report.ts b/src/lib/report.ts
+index d0a0929..52cd983 100644
+--- a/src/lib/report.ts
++++ b/src/lib/report.ts
+@@ -9,6 +9,8 @@ export type ReportItem = {
+   price: number | null;
+   price_source: "owner" | "estimate" | "none";
+   known_words: string[];
++  /** When the owner marked it stocked; null or missing when it isn't. */
++  stocked_at?: string | null;
+ };
+ 
+ export type ReportAsk = {
+diff --git a/src/lib/team.test.ts b/src/lib/team.test.ts
+new file mode 100644
+index 0000000..4993ebc
+--- /dev/null
++++ b/src/lib/team.test.ts
+@@ -0,0 +1,54 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { can, INVITE_TOKEN, inviteErrorCode, inviteUrl, isInviteToken, isShopRole, ROLES } from "./team.ts";
++
++const TOKEN = "0123456789abcdef".repeat(4);
++
++test("ROLES lists the three roles", () => {
++  assert.deepEqual([...ROLES], ["owner", "manager", "staff"]);
++});
++
++test("isShopRole", () => {
++  for (const r of ROLES) assert.equal(isShopRole(r), true);
++  for (const v of ["Owner", "admin", "", null, undefined, 1, {}]) assert.equal(isShopRole(v), false);
++});
++
++test("can: owner all, manager all but the team, staff none", () => {
++  const actions = ["seeMoney", "editPrices", "markStocked", "manageTeam", "deleteAsks"] as const;
++  for (const a of actions) {
++    assert.equal(can("owner", a), true);
++    assert.equal(can("manager", a), a !== "manageTeam");
++    assert.equal(can("staff", a), false);
++  }
++});
++
++test("INVITE_TOKEN and isInviteToken", () => {
++  assert.equal(INVITE_TOKEN.test(TOKEN), true);
++  assert.equal(isInviteToken(TOKEN), true);
++  assert.equal(isInviteToken(TOKEN.toUpperCase()), false);
++  assert.equal(isInviteToken(TOKEN.slice(1)), false);
++  assert.equal(isInviteToken(TOKEN + "0"), false);
++  assert.equal(isInviteToken(TOKEN.slice(1) + "g"), false);
++  assert.equal(isInviteToken(`${TOKEN}\n`), false);
++  assert.equal(isInviteToken(undefined), false);
++  assert.equal(isInviteToken(42), false);
++});
++
++test("inviteUrl", () => {
++  assert.equal(inviteUrl("https://x.app", TOKEN), `https://x.app/join/${TOKEN}`);
++  assert.equal(inviteUrl("https://x.app/", TOKEN), `https://x.app/join/${TOKEN}`);
++});
++
++test("inviteErrorCode maps known codes", () => {
++  for (const code of ["invite_invalid", "invite_used", "invite_expired", "not_signed_in", "not_allowed"] as const) {
++    assert.equal(inviteErrorCode(code), code);
++    assert.equal(inviteErrorCode(`ERROR: ${code} (P0001)`), code);
++  }
++});
++
++test("inviteErrorCode falls back to unknown", () => {
++  assert.equal(inviteErrorCode(undefined), "unknown");
++  assert.equal(inviteErrorCode(""), "unknown");
++  assert.equal(inviteErrorCode("network down"), "unknown");
++  assert.equal(inviteErrorCode("invite_invalidated"), "unknown");
++});
+diff --git a/src/lib/team.ts b/src/lib/team.ts
+new file mode 100644
+index 0000000..a565dcb
+--- /dev/null
++++ b/src/lib/team.ts
+@@ -0,0 +1,49 @@
++// Shop roles and invite links. What each role may do in the UI; the database enforces the same through RLS.
++// Note: "seeMoney" is UI-only. Staff can technically read items.price.
++
++export type ShopRole = "owner" | "manager" | "staff";
++
++export const ROLES: readonly ShopRole[] = ["owner", "manager", "staff"];
++
++export function isShopRole(v: unknown): v is ShopRole {
++  return typeof v === "string" && (ROLES as readonly string[]).includes(v);
++}
++
++export type TeamAction = "seeMoney" | "editPrices" | "markStocked" | "manageTeam" | "deleteAsks";
++
++/** Owner: everything. Manager: everything but the team. Staff: none of these. */
++export function can(role: ShopRole, action: TeamAction): boolean {
++  if (role === "owner") return true;
++  if (role === "manager") return action !== "manageTeam";
++  return false;
++}
++
++/** Invite tokens are 64 lowercase hex characters (two random UUIDs without dashes). */
++export const INVITE_TOKEN = /^[a-f0-9]{64}$/;
++
++export function isInviteToken(v: unknown): v is string {
++  return typeof v === "string" && INVITE_TOKEN.test(v);
++}
++
++export function inviteUrl(origin: string, token: string): string {
++  return `${origin.replace(/\/+$/, "")}/join/${token}`;
++}
++
++export type InviteErrorCode =
++  | "invite_invalid"
++  | "invite_used"
++  | "invite_expired"
++  | "not_signed_in"
++  | "not_allowed"
++  | "unknown";
++
++const INVITE_ERRORS = ["invite_invalid", "invite_used", "invite_expired", "not_signed_in", "not_allowed"] as const;
++
++/** Maps a database error message (raised as the bare code, possibly wrapped) to a code the UI can translate. */
++export function inviteErrorCode(message: string | undefined): InviteErrorCode {
++  if (!message) return "unknown";
++  for (const code of INVITE_ERRORS) {
++    if (new RegExp(`(^|[^a-z_])${code}([^a-z_]|$)`).test(message)) return code;
++  }
++  return "unknown";
++}
+diff --git a/src/lib/useOwner.ts b/src/lib/useOwner.ts
+index f29178e..3750e29 100644
+--- a/src/lib/useOwner.ts
++++ b/src/lib/useOwner.ts
+@@ -1,15 +1,19 @@
+ "use client";
+ import { useEffect, useState } from "react";
+ import { backend } from "./backend";
++import { isShopRole, type ShopRole } from "./team";
+ 
+-export type OwnerShop = { id: string; name: string; kind: string; area: string | null; currency: string; counter_code: string };
++export type OwnerShop = { id: string; name: string; kind: string; area: string | null; currency: string; counter_code: string; role: ShopRole };
+ export type OwnerState =
+   | { status: "loading" }
+   | { status: "signed-out" }
+   | { status: "error"; message: string }
+   | { status: "ready"; userId: string; email: string | null; shops: OwnerShop[] };
+ 
+-/** The signed-in owner and their shops. Row level security returns only their own. */
++type ShopRow = Omit<OwnerShop, "role"> & { owner_id: string | null };
++type MemberRow = { shop_id: string; role: unknown };
++
++/** The signed-in user and the shops they own or belong to. Row level security returns only those. */
+ export function useOwner(): OwnerState {
+   const [state, setState] = useState<OwnerState>({ status: "loading" });
+   useEffect(() => {
+@@ -21,14 +25,25 @@ export function useOwner(): OwnerState {
+         if (!cancelled) setState({ status: "signed-out" });
+         return;
+       }
+-      const shops = await backend()
+-        .from("shops")
+-        .select("id, name, kind, area, currency, counter_code")
+-        .eq("owner_id", user.id)
+-        .order("created_at");
++      const [shops, members] = await Promise.all([
++        backend().from("shops").select("id, name, kind, area, currency, counter_code, owner_id").eq("is_demo", false).order("created_at"),
++        backend().from("shop_members").select("shop_id, role").eq("user_id", user.id),
++      ]);
+       if (cancelled) return;
+-      if (shops.error) setState({ status: "error", message: "Couldn't load your shops. Reload the page to try again." });
+-      else setState({ status: "ready", userId: user.id, email: user.email ?? null, shops: shops.data as OwnerShop[] });
++      if (shops.error || members.error) {
++        setState({ status: "error", message: "Couldn't load your shops. Reload the page to try again." });
++        return;
++      }
++      const memberRoles = new Map<string, ShopRole>();
++      for (const row of (members.data ?? []) as MemberRow[]) {
++        if (isShopRole(row.role) && row.role !== "owner") memberRoles.set(row.shop_id, row.role);
++      }
++      const mine: OwnerShop[] = [];
++      for (const { owner_id, ...shop } of (shops.data ?? []) as ShopRow[]) {
++        const role: ShopRole | undefined = owner_id === user.id ? "owner" : memberRoles.get(shop.id);
++        if (role) mine.push({ ...shop, role });
++      }
++      setState({ status: "ready", userId: user.id, email: user.email ?? null, shops: mine });
+     })();
+     return () => {
+       cancelled = true;

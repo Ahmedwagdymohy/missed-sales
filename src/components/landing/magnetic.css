@@ -1,0 +1,9 @@
+/* ---------- magnetic call to action ----------
+   The wrapper leans toward a fine pointer; Magnetic.tsx writes the transform inside rAF.
+   inline-flex, so the wrapper is exactly the button's box with no line-box gap under it. */
+.magnetic { display: inline-flex; vertical-align: top; transition: transform 400ms var(--ease-out); will-change: transform; }
+.magnetic.is-moving { transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .magnetic { transition: none; transform: none !important; will-change: auto; }
+}

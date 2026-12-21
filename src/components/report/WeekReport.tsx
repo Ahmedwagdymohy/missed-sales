@@ -1,0 +1,523 @@
+"use client";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { backend, visitorTag } from "@/lib/backend";
+import { buildWeekReport, monthlyProjection, reportToCsv, type ItemLine, type ReportAsk, type ReportItem } from "@/lib/report";
+import { recoveredMonthly, stockProof } from "@/lib/proof";
+import { can, type ShopRole } from "@/lib/team";
+import { money } from "@/lib/format";
+import type { Lang } from "@/lib/i18n";
+import { useLang } from "@/components/i18n/useLang";
+import { Briefing } from "./Briefing";
+import { DayChart } from "./DayChart";
+import { ProofPanel, type ProofEntry } from "./ProofPanel";
+import { ShareWeekButton } from "./ShareWeekButton";
+import { StockList, type StockedInfo } from "./StockList";
+import { SupplierDialog } from "./SupplierDialog";
+import { STRINGS, itemName } from "./strings";
+import "./report.css";
+
+export type ReportShop = { id: string; name: string; area: string | null; currency: string; counterCode: string; isDemo: boolean };
+
+/** The asks behind the before-and-after figures for stocked items. */
+type ProofAsk = { item_id: string; created_at: string; matched_by: string | null };
+type ProofLoad = { ok: true; ids: ReadonlySet<string>; rows: ProofAsk[]; truncated: boolean } | { ok: false };
+
+type Loaded = { items: ReportItem[]; asks: ReportAsk[]; proof: ProofLoad | null; at: Date };
+
+const POLL_MS = 10_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** This week plus the 4 weeks before it, which the rising and new badges compare against. */
+const HISTORY_DAYS = 36;
+const ASK_LIMIT = 5000;
+/** The before window stockProof compares against, and the most proof rows read at once. */
+const PROOF_BEFORE_DAYS = 28;
+const PROOF_LIMIT = 5000;
+const MARGIN_OPTIONS = [0.25, 0.35, 0.5, 1] as const;
+
+/** The owner's week. Staff never see money: they get a line and the counter link instead. */
+export function WeekReport({ shop, role }: { shop: ReportShop; role: ShopRole | "demo" }) {
+  if (role === "staff") return <StaffNote shop={shop} />;
+  return <WeekBody shop={shop} role={role} />;
+}
+
+/** A guard: OwnerWeek sends staff to StaffHome, but if WeekReport is ever given role "staff" it shows no money. */
+function StaffNote({ shop }: { shop: ReportShop }) {
+  const { lang } = useLang();
+  const t = STRINGS[lang];
+  return (
+    <section className="panel onboarding-panel">
+      <p className="onboarding-body">{t.staffOnly}</p>
+      <div className="onboarding-actions">
+        <a className="button button-primary" href={`/c/${shop.counterCode}`}>
+          {t.openCounter}
+        </a>
+      </div>
+    </section>
+  );
+}
+
+function withEntry(map: ReadonlyMap<string, string | null>, id: string, value: string | null): Map<string, string | null> {
+  const next = new Map(map);
+  next.set(id, value);
+  return next;
+}
+
+/** Drops an override, but only if it still holds the value this toggle set (a later toggle wins). */
+function withoutEntry(map: ReadonlyMap<string, string | null>, id: string, expected?: string | null): ReadonlyMap<string, string | null> {
+  if (!map.has(id)) return map;
+  if (expected !== undefined && map.get(id) !== expected) return map;
+  const next = new Map(map);
+  next.delete(id);
+  return next;
+}
+
+function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" | "demo" }) {
+  const [data, setData] = useState<Loaded | null>(null);
+  const [error, setError] = useState(false);
+  const [supplierOpen, setSupplierOpen] = useState(false);
+  const [margin, setMargin] = useState<number>(0.35);
+  /** Stocked marks not (yet) in the loaded rows: the demo's in-memory toggles, or a real toggle in flight. */
+  const [stockOverrides, setStockOverrides] = useState<ReadonlyMap<string, string | null>>(() => new Map());
+  const [stockFailed, setStockFailed] = useState(false);
+  const [priceOverrides, setPriceOverrides] = useState<Record<string, { price: number | null; price_source: "owner" | "none" }>>({});
+  const me = useSyncExternalStore(noSubscribe, visitorTag, () => null);
+  const canEdit = role === "demo" ? true : can(role, "editPrices");
+  const canToggle = role === "demo" || can(role, "markStocked");
+
+  const { lang } = useLang();
+  const t = STRINGS[lang];
+
+  /** Resolves true when fresh rows arrived. */
+  const load = useCallback(async (): Promise<boolean> => {
+    const since = new Date(Date.now() - HISTORY_DAYS * DAY_MS).toISOString();
+    const [items, asks] = await Promise.all([
+      backend().from("items").select("id, name_en, name_ar, price, price_source, known_words, stocked_at").eq("shop_id", shop.id),
+      backend()
+        .from("asks")
+        .select("id, item_id, said, via, matched_by, visitor, created_at")
+        .eq("shop_id", shop.id)
+        .gte("created_at", since)
+        .order("created_at", { ascending: false })
+        .limit(ASK_LIMIT),
+    ]);
+    if (items.error || asks.error) {
+      setError(true);
+      return false;
+    }
+    const loadedItems = (items.data as ReportItem[]).map((item) => ({ ...item, price: item.price === null ? null : Number(item.price) }));
+
+    let proof: ProofLoad | null = null;
+    const stocked = loadedItems.filter((item) => item.stocked_at);
+    if (stocked.length > 0) {
+      const ids = stocked.map((item) => item.id);
+      const earliest = Math.min(...stocked.map((item) => new Date(item.stocked_at as string).getTime()));
+      const rows = await backend()
+        .from("asks")
+        .select("item_id, created_at, matched_by")
+        .in("item_id", ids)
+        .gte("created_at", new Date(earliest - PROOF_BEFORE_DAYS * DAY_MS).toISOString())
+        .order("created_at", { ascending: false })
+        .limit(PROOF_LIMIT);
+      if (rows.error) {
+        proof = { ok: false };
+      } else {
+        const list = (rows.data ?? []) as unknown as ProofAsk[];
+        proof = { ok: true, ids: new Set(ids), rows: list, truncated: list.length >= PROOF_LIMIT };
+      }
+    }
+
+    setError(false);
+    setData({ items: loadedItems, asks: asks.data as ReportAsk[], proof, at: new Date() });
+    return true;
+  }, [shop.id]);
+
+  useEffect(() => {
+    let stopped = false;
+    const tick = async () => {
+      if (!stopped && document.visibilityState === "visible") await load();
+    };
+    tick();
+    const timer = setInterval(tick, POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [load]);
+
+  const effectiveItems = useMemo(() => {
+    if (!data) return null;
+    if (Object.keys(priceOverrides).length === 0 && stockOverrides.size === 0) return data.items;
+    return data.items.map((item) => {
+      const price = priceOverrides[item.id];
+      const stocked = stockOverrides.has(item.id);
+      if (!price && !stocked) return item;
+      return { ...item, ...price, ...(stocked ? { stocked_at: stockOverrides.get(item.id) ?? null } : {}) };
+    });
+  }, [data, priceOverrides, stockOverrides]);
+
+  const report = useMemo(() => (data && effectiveItems ? buildWeekReport(effectiveItems, data.asks, data.at, { historyComplete: data.asks.length < ASK_LIMIT }) : null), [data, effectiveItems]);
+
+  const truncated = data?.proof?.ok === true && data.proof.truncated;
+
+  /** One entry per stocked item, from the items themselves: a stocked item that dropped out of the week still counts. */
+  const proofEntries = useMemo((): ProofEntry[] => {
+    if (!data || !effectiveItems) return [];
+    const entries: ProofEntry[] = [];
+    for (const item of effectiveItems) {
+      const at = item.stocked_at;
+      if (!at) continue;
+      const stockedAt = new Date(at);
+      const stored = data.items.find((row) => row.id === item.id)?.stocked_at ?? null;
+      let source: readonly { item_id: string; created_at: string; matched_by?: string | null }[] | null;
+      if (stored === at && data.proof?.ok && data.proof.ids.has(item.id)) source = data.proof.rows;
+      else if (stored === at && data.proof && !data.proof.ok) source = null;
+      // Marked here and not reloaded yet (or the demo's in-memory mark): the week's asks cover it, and it shows "measuring".
+      else source = data.asks;
+      if (!source) {
+        entries.push({ item, at, proof: null });
+        continue;
+      }
+      // The demo proves itself with its seeded rows only, so visitors' test asks don't skew it.
+      const times = source
+        .filter((row) => row.item_id === item.id && (!shop.isDemo || row.matched_by === "seed"))
+        .map((row) => new Date(row.created_at));
+      const now = new Date(Math.max(data.at.getTime(), stockedAt.getTime()));
+      entries.push({ item, at, proof: stockProof(stockedAt, times, now) });
+    }
+    return entries;
+  }, [data, effectiveItems, shop.isDemo]);
+
+  const stockedInfo = useMemo(() => {
+    const map = new Map<string, StockedInfo>();
+    for (const entry of proofEntries) map.set(entry.item.id, { at: entry.at, proof: entry.proof, hidePercent: truncated });
+    return map;
+  }, [proofEntries, truncated]);
+
+  /** Stocked items are out of "stock these first": the finding, the briefing and the supplier list. */
+  const openLines = useMemo(() => (report ? report.lines.filter((line) => !stockedInfo.has(line.item.id)) : []), [report, stockedInfo]);
+  const shownReport = useMemo(
+    () => (report ? { ...report, stockFirst: report.stockFirst.filter((line: ItemLine) => !stockedInfo.has(line.item.id)) } : null),
+    [report, stockedInfo],
+  );
+
+  const { monthlyProfit, recoveredTotal, stillLosingMonthly, hasStocked } = useMemo(() => {
+    if (!report) return { monthlyProfit: null, recoveredTotal: 0, stillLosingMonthly: 0, hasStocked: false };
+    let total = 0;
+    let stillLosing = 0;
+    for (const line of report.lines) {
+      const proj = monthlyProjection(line.asks, line.item.price, margin) ?? 0;
+      total += proj;
+      if (!stockedInfo.has(line.item.id)) stillLosing += proj;
+    }
+    // Demand now served: the measured drop in requests since stocking, as money.
+    let recovered = 0;
+    for (const entry of proofEntries) {
+      if (entry.proof) recovered += recoveredMonthly(entry.proof, entry.item.price, margin) ?? 0;
+    }
+    return {
+      monthlyProfit: Math.round(total),
+      recoveredTotal: Math.round(recovered),
+      stillLosingMonthly: Math.round(stillLosing),
+      hasStocked: proofEntries.length > 0,
+    };
+  }, [report, margin, stockedInfo, proofEntries]);
+
+  async function toggleStocked(itemId: string) {
+    const current = effectiveItems?.find((item) => item.id === itemId);
+    if (!current) return;
+    const on = !current.stocked_at;
+    const optimistic = on ? new Date().toISOString() : null;
+    setStockFailed(false);
+    setStockOverrides((prev) => withEntry(prev, itemId, optimistic));
+    if (shop.isDemo) return;
+    const { data: stockedAt, error: rpcError } = await backend().rpc("set_item_stocked", { p_item: itemId, p_on: on });
+    if (rpcError) {
+      setStockOverrides((prev) => withoutEntry(prev, itemId, optimistic));
+      setStockFailed(true);
+      return;
+    }
+    const confirmed = on ? (typeof stockedAt === "string" ? stockedAt : optimistic) : null;
+    setStockOverrides((prev) => (prev.get(itemId) === optimistic ? withEntry(prev, itemId, confirmed) : prev));
+    if (await load()) setStockOverrides((prev) => withoutEntry(prev, itemId, confirmed));
+  }
+
+  async function setPrice(itemId: string, price: number | null): Promise<string | null> {
+    if (shop.isDemo) {
+      setPriceOverrides((prev) => ({
+        ...prev,
+        [itemId]: { price, price_source: price === null ? "none" : "owner" },
+      }));
+      return null;
+    }
+    const { data: rows, error: updateError } = await backend()
+      .from("items")
+      .update({ price, price_source: price === null ? "none" : "owner" })
+      .eq("id", itemId)
+      .select("id");
+    if (updateError || !rows?.length) return t.priceFailed;
+    await load();
+    return null;
+  }
+
+  function exportCsv() {
+    if (!report || report.lines.length === 0) return;
+    const csv = reportToCsv(report.lines, shop.currency, lang);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    const slug = shop.name.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/gi, "-").replace(/^-|-$/g, "") || "report";
+    const date = data?.at.toISOString().slice(0, 10) ?? "week";
+    anchor.href = url;
+    anchor.download = `${slug}-missed-sales-${date}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  const counterHref = `/c/${shop.counterCode}`;
+
+  return (
+    <>
+      <header className="title-row">
+        <div>
+          <h1>{t.title(shop.name)}</h1>
+          <p className="finding">{shownReport ? <FindingSentence report={shownReport} currency={shop.currency} lang={lang} /> : error ? t.finding.failed : t.finding.loading}</p>
+        </div>
+        <div className="title-actions">
+          <a className="button" href={counterHref}>
+            {t.openCounter}
+          </a>
+          <ShareWeekButton report={report} shopName={shop.name} currency={shop.currency} />
+          <button className="button" type="button" disabled={!report || report.lines.length === 0} onClick={exportCsv}>
+            {t.exportCsv}
+          </button>
+          <button className="button button-primary" type="button" disabled={!report || !openLines.some((line) => line.asks > 0)} onClick={() => setSupplierOpen(true)}>
+            {t.sendSupplier}
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="panel report-error" role="alert">
+          <p className="error-block">
+            {t.loadFailed} {data ? t.showingFrom(clock(data.at)) : ""}
+            <button type="button" className="button-text button" onClick={() => void load()}>
+              {t.retry}
+            </button>
+          </p>
+        </div>
+      )}
+
+      {stockFailed && (
+        <div className="panel report-error" role="alert">
+          <p className="error-block">
+            {t.stockFailed}
+            <button type="button" className="button-text button" onClick={() => setStockFailed(false)}>
+              {t.dismiss}
+            </button>
+          </p>
+        </div>
+      )}
+
+      <section className="kpis panel" aria-label={t.kpis.label}>
+        <Kpi label={t.kpis.lost} lead value={report ? <span className="money hue-figure" dir="ltr"><span className="unit-before">{shop.currency}</span> {money(report.lost)}</span> : null} sub={report ? t.change(report.lost, report.lostBefore, `${shop.currency} `) : null} badWhenUp />
+        <Kpi label={t.kpis.asks} value={report ? <span className="num">{report.asks}</span> : null} sub={report ? t.change(report.asks, report.asksBefore) : null} badWhenUp />
+        <Kpi label={t.kpis.items} value={report ? <span className="num">{report.lines.filter((line) => line.asks > 0).length}</span> : null} sub={report ? { text: report.unpricedAsks ? t.kpis.unpriced(report.unpricedAsks) : t.kpis.allPriced, sign: 0 } : null} />
+        <div className="margin-bar">
+          <div className="margin-summary">
+            {hasStocked ? (
+              <>
+                <div className="margin-metric">
+                  <span className="kpi-label">
+                    {margin < 1 ? t.margin.recoveredProfit : t.margin.recoveredRevenue} <span className="sub">{t.estimate}</span>
+                  </span>
+                  <span className="margin-value money is-recovered" dir="ltr">
+                    <span className="unit-before">{shop.currency}</span> {truncated ? "—" : money(recoveredTotal)}
+                  </span>
+                </div>
+                <div className="margin-metric">
+                  <span className="kpi-label">{t.margin.stillLosing}</span>
+                  <span className="margin-value money hue-figure" dir="ltr">
+                    <span className="unit-before">{shop.currency}</span> {money(stillLosingMonthly)}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="kpi-label">{margin < 1 ? t.margin.profitTitle : t.margin.revenueTitle}</span>
+                <span className="margin-value money hue-figure" dir="ltr">
+                  {monthlyProfit !== null ? (
+                    <>
+                      <span className="unit-before">{shop.currency}</span> {money(monthlyProfit)}
+                    </>
+                  ) : (
+                    <span className="loading-bar" style={{ width: 96 }} />
+                  )}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="margin-controls" role="group" aria-label={t.margin.label}>
+            <span className="sub">{t.margin.label}:</span>
+            {MARGIN_OPTIONS.map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={`margin-pill${margin === option ? " is-active" : ""}`}
+                aria-pressed={margin === option}
+                onClick={() => setMargin(option)}
+              >
+                {option === 1 ? t.margin.revenueOption : `${Math.round(option * 100)}%`}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {shownReport ? (
+        shownReport.asks + shownReport.asksBefore > 0 && <Briefing report={shownReport} currency={shop.currency} />
+      ) : (
+        <section className="panel briefing-loading" aria-label={t.briefing.title}>
+          <LoadingRows rows={3} />
+        </section>
+      )}
+
+      {hasStocked && <ProofPanel entries={proofEntries} truncated={truncated} onUnstock={canToggle ? toggleStocked : undefined} />}
+
+      {report && report.asks === 0 && report.asksBefore === 0 ? (
+        <section className="panel onboarding-panel" aria-labelledby="onboarding-title">
+          <h2 id="onboarding-title">{t.onboarding.title}</h2>
+          <p className="onboarding-body">{t.onboarding.body}</p>
+          <div className="onboarding-link-row">
+            <span className="sub">{t.onboarding.counterLabel}</span>
+            <code className="onboarding-link" dir="ltr">{counterHref}</code>
+          </div>
+          <div className="onboarding-actions">
+            <a className="button button-primary" href={`/shops/${shop.id}/qr`}>
+              {t.onboarding.printQr}
+            </a>
+            <a className="button" href={counterHref}>
+              {t.onboarding.tryCounter}
+            </a>
+          </div>
+        </section>
+      ) : (
+        <div className="report-grid">
+          <section className="panel stock-panel" aria-labelledby="stock-title">
+            <div className="panel-head">
+              <h2 id="stock-title">{t.stock.title}</h2>
+              <span className="panel-meta">{t.stock.meta}</span>
+            </div>
+            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stocked={stockedInfo} onToggleStocked={canToggle ? toggleStocked : undefined} onPrice={setPrice} /> : <LoadingRows rows={6} />}
+          </section>
+
+          <div className="side-column">
+            <section className="panel" aria-labelledby="days-title">
+              <div className="panel-head">
+                <h2 id="days-title">{t.days.title}</h2>
+                <span className="panel-meta">{shop.currency}</span>
+              </div>
+              {report ? <DayChart days={report.days} before={report.daysBefore} currency={shop.currency} /> : <div className="loading-block" style={{ height: 200 }} />}
+            </section>
+
+            <section className="panel" aria-labelledby="recent-title">
+              <div className="panel-head">
+                <h2 id="recent-title">{t.recent.title}</h2>
+                <span className="panel-meta">{data ? t.recent.updated(clock(data.at)) : ""}</span>
+              </div>
+              {report ? (
+                report.recent.length ? (
+                  <ul className="recent-list">
+                    {report.recent.slice(0, 5).map((ask) => (
+                      <li key={ask.id} className="recent-row">
+                        <div>
+                          <p>{lang === "ar" ? "«" : "“"}<bdi>{ask.said}</bdi>{lang === "ar" ? "»" : "”"}</p>
+                          <p className="sub">
+                            {t.recent.arrow} {ask.item ? <bdi>{itemName(ask.item, lang)}</bdi> : t.recent.removed} · {t.timeAgo(ask.created_at)}
+                          </p>
+                        </div>
+                        {shop.isDemo && me && ask.visitor === me && <span className="pill pill-hue">{t.recent.you}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="empty-line">{t.recent.empty}</p>
+                )
+              ) : (
+                <LoadingRows rows={4} />
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {supplierOpen && report && (
+        <SupplierDialog shopName={shop.name} lines={openLines} onClose={() => setSupplierOpen(false)} />
+      )}
+    </>
+  );
+}
+
+function FindingSentence({ report, currency, lang }: { report: ReturnType<typeof buildWeekReport>; currency: string; lang: Lang }) {
+  const t = STRINGS[lang].finding;
+  if (report.asks === 0) return <>{t.none}</>;
+  const first = report.stockFirst[0];
+  const lead = t.lead(report.asks, currency, report.lost);
+  if (!first) return <>{lead}</>;
+  // English keeps the lower-case name inside the sentence; Arabic has no case.
+  const name = lang === "ar" ? itemName(first.item, lang) : first.item.name_en.toLowerCase();
+  return (
+    <>
+      {lead} {t.stockBefore}
+      <bdi>{name}</bdi>
+      {t.stockAfter(first.asks, currency, first.lost ?? 0)}
+    </>
+  );
+}
+
+/** "14:05": the time figures were read, in Latin digits in both languages. */
+function clock(at: Date): string {
+  return at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+
+function Kpi({
+  label,
+  value,
+  sub,
+  lead,
+  badWhenUp,
+}: {
+  label: string;
+  value: React.ReactNode | null;
+  sub: { text: string; sign: -1 | 0 | 1 } | null;
+  lead?: boolean;
+  badWhenUp?: boolean;
+}) {
+  const tone = !sub || sub.sign === 0 || !badWhenUp ? "" : sub.sign > 0 ? "is-bad" : "is-good";
+  return (
+    <div className={`kpi${lead ? " kpi-lead" : ""}`}>
+      <p className="kpi-label">{label}</p>
+      <p className="kpi-value">{value ?? <span className="loading-bar" style={{ width: 96 }} />}</p>
+      <p className={`kpi-sub ${tone}`}>{sub ? sub.text : " "}</p>
+    </div>
+  );
+}
+
+function LoadingRows({ rows }: { rows: number }) {
+  const { lang } = useLang();
+  return (
+    <div aria-busy="true" aria-label={STRINGS[lang].loading}>
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="loading-row">
+          <span className="loading-bar" style={{ width: `${40 + ((index * 17) % 35)}%` }} />
+          <span className="loading-bar" style={{ width: 48 }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function noSubscribe() {
+  return () => {};
+}
