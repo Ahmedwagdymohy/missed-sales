@@ -1,5 +1,6 @@
 import { adminBackend, refreshDemoShop } from "@/lib/server/admin";
 import { clientIp } from "@/lib/server/client-ip";
+import { aiOn } from "@/lib/server/ai";
 import { GroupError, groupSaid, type GroupResult, type Shop } from "@/lib/server/group";
 import { cleanSaid, normalizeSaid } from "@/lib/normalize";
 
@@ -95,6 +96,7 @@ async function findDuplicate(backend: Backend, shopId: string, key: string): Pro
       matchedBy: row.matched_by,
       isNew: false,
       weekCount: weekCount ?? 1,
+      aiOn: aiOn(),
       duplicate: true,
     }),
   };
@@ -203,7 +205,8 @@ export async function POST(request: Request) {
 
     const weekCount = await weekCountFor(backend, grouped.item.id);
 
-    return reply(201, { ask: insert.data, ...grouped, weekCount: weekCount ?? 1 });
+    // aiOn: whether Bedrock answered the last call, so the counter can say honestly how a new word was grouped.
+    return reply(201, { ask: insert.data, ...grouped, weekCount: weekCount ?? 1, aiOn: aiOn() });
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     return reply(503, { error: "not_saved", message: "That request wasn't saved. Check the connection and press Record again." });

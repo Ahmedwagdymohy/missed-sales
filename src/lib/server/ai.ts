@@ -19,6 +19,58 @@ export function aiAvailable(): boolean {
   return Boolean(modelId() && (process.env.BEDROCK_REGION ?? process.env.AWS_REGION));
 }
 
+/** The last time this server instance asked Bedrock anything, and whether Bedrock answered. */
+let lastCall: { ok: boolean; at: number } | null = null;
+
+function noteCall(ok: boolean): void {
+  lastCall = { ok, at: Date.now() };
+}
+
+/**
+ * True only when AI grouping is configured and Bedrock answered the last call this server instance made.
+ * Configured is not enough: a model can be set up and still refuse every call.
+ */
+export function aiOn(): boolean {
+  return aiAvailable() && lastCall?.ok === true;
+}
+
+const CHECK_EVERY_MS = 10 * 60 * 1000;
+let checking: Promise<boolean> | null = null;
+
+/**
+ * Whether AI grouping works right now, for the status chip. Reuses the last real call when it is under
+ * 10 minutes old; otherwise sends one tiny request (at most once per 10 minutes per server instance).
+ */
+export async function checkAi(): Promise<boolean> {
+  if (!aiAvailable()) return false;
+  if (lastCall && Date.now() - lastCall.at < CHECK_EVERY_MS) return lastCall.ok;
+  checking ??= (async () => {
+    try {
+      const model = modelId()!;
+      client ??= new BedrockRuntimeClient({
+        region: process.env.BEDROCK_REGION ?? process.env.AWS_REGION,
+        credentials: fromNodeProviderChain(),
+      });
+      await client.send(
+        new ConverseCommand({
+          modelId: model,
+          messages: [{ role: "user", content: [{ text: "Reply with OK." }] }],
+          inferenceConfig: { maxTokens: 2, temperature: 0 },
+        }),
+        { abortSignal: AbortSignal.timeout(4000) },
+      );
+      noteCall(true);
+    } catch (error) {
+      console.error("Bedrock check failed", error instanceof Error ? error.name : "unknown");
+      noteCall(false);
+    } finally {
+      checking = null;
+    }
+    return lastCall?.ok === true;
+  })();
+  return checking;
+}
+
 const INSTRUCTIONS = `You group customer requests for a small shop.
 A staff member typed or said what a customer asked for that the shop did not have. It may be in any language or
 script, transliterated into another script, a brand name or a typo. Decide whether it is the same product as one of the shop's existing items.
@@ -75,9 +127,11 @@ Customer asked for: ${JSON.stringify(said)}`;
       }),
       { abortSignal: AbortSignal.timeout(8000) },
     );
+    noteCall(true);
     const text = response.output?.message?.content?.map((part) => part.text ?? "").join("") ?? "";
     return parseVerdict(text, items);
   } catch (error) {
+    noteCall(false);
     console.error("Bedrock grouping failed", error instanceof Error ? error.name : error);
     return undefined;
   }
@@ -117,9 +171,11 @@ export async function writeBriefing(facts: BriefingFacts): Promise<Briefing | un
       }),
       { abortSignal: AbortSignal.timeout(8000) },
     );
+    noteCall(true);
     const text = response.output?.message?.content?.map((part) => part.text ?? "").join("") ?? "";
     return parseBriefing(text, facts);
   } catch (error) {
+    noteCall(false);
     console.error("Bedrock briefing failed", error instanceof Error ? error.name : "unknown");
     return undefined;
   }

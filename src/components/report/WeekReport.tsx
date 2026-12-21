@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { backend, visitorTag } from "@/lib/backend";
 import { buildWeekReport, monthlyProjection, reportToCsv, type ItemLine, type ReportAsk, type ReportItem } from "@/lib/report";
 import { recoveredMonthly, stockProof } from "@/lib/proof";
+import { mergeLines, mergeTargets, type Merge } from "@/lib/merge";
 import { can, type ShopRole } from "@/lib/team";
 import { money } from "@/lib/format";
 import type { Lang } from "@/lib/i18n";
@@ -13,7 +14,10 @@ import { ProofPanel, type ProofEntry } from "./ProofPanel";
 import { ShareWeekButton } from "./ShareWeekButton";
 import { StockList, type StockedInfo } from "./StockList";
 import { SupplierDialog } from "./SupplierDialog";
+import { MergeDialog } from "./MergeDialog";
+import { MergeToast } from "./MergeToast";
 import { STRINGS, itemName } from "./strings";
+import { STRINGS as STOCK_STRINGS } from "./stock-strings";
 import "./report.css";
 
 export type ReportShop = { id: string; name: string; area: string | null; currency: string; counterCode: string; isDemo: boolean };
@@ -80,9 +84,14 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
   const [stockOverrides, setStockOverrides] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const [stockFailed, setStockFailed] = useState(false);
   const [priceOverrides, setPriceOverrides] = useState<Record<string, { price: number | null; price_source: "owner" | "none" }>>({});
+  /** The sample café's merges, in memory only: each visitor sees their own. Real shops merge in the database. */
+  const [demoMerges, setDemoMerges] = useState<readonly Merge[]>([]);
+  const [mergingId, setMergingId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; text: string; undo: () => Promise<boolean> } | null>(null);
   const me = useSyncExternalStore(noSubscribe, visitorTag, () => null);
   const canEdit = role === "demo" ? true : can(role, "editPrices");
   const canToggle = role === "demo" || can(role, "markStocked");
+  const canMerge = role === "demo" || can(role, "editPrices");
 
   const { lang } = useLang();
   const t = STRINGS[lang];
@@ -144,7 +153,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
     };
   }, [load]);
 
-  const effectiveItems = useMemo(() => {
+  const overriddenItems = useMemo(() => {
     if (!data) return null;
     if (Object.keys(priceOverrides).length === 0 && stockOverrides.size === 0) return data.items;
     return data.items.map((item) => {
@@ -155,13 +164,33 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
     });
   }, [data, priceOverrides, stockOverrides]);
 
-  const report = useMemo(() => (data && effectiveItems ? buildWeekReport(effectiveItems, data.asks, data.at, { historyComplete: data.asks.length < ASK_LIMIT }) : null), [data, effectiveItems]);
+  /** The rows after the sample café's in-memory merges (the database has already merged a real shop's). */
+  const merged = useMemo(() => {
+    if (!data || !overriddenItems) return null;
+    if (demoMerges.length === 0) return { items: overriddenItems, asks: data.asks, proof: data.proof };
+    const { items, asks } = mergeLines(overriddenItems, data.asks, demoMerges);
+    let proof = data.proof;
+    if (proof?.ok) {
+      // Proof rows were read for the items stocked at load time; a merged-in item's requests come from the week's rows.
+      const into = mergeTargets(demoMerges);
+      const loaded = proof.ids;
+      const moved = proof.rows.map((row) => (into.has(row.item_id) ? { ...row, item_id: into.get(row.item_id)! } : row));
+      const added = data.asks
+        .filter((ask) => into.has(ask.item_id) && !loaded.has(ask.item_id))
+        .map((ask) => ({ item_id: into.get(ask.item_id)!, created_at: ask.created_at, matched_by: ask.matched_by ?? null }));
+      proof = { ...proof, ids: new Set([...loaded].map((id) => into.get(id) ?? id)), rows: [...moved, ...added] };
+    }
+    return { items, asks, proof };
+  }, [data, overriddenItems, demoMerges]);
+  const effectiveItems = merged?.items ?? null;
+
+  const report = useMemo(() => (data && merged ? buildWeekReport(merged.items, merged.asks, data.at, { historyComplete: data.asks.length < ASK_LIMIT }) : null), [data, merged]);
 
   const truncated = data?.proof?.ok === true && data.proof.truncated;
 
   /** One entry per stocked item, from the items themselves: a stocked item that dropped out of the week still counts. */
   const proofEntries = useMemo((): ProofEntry[] => {
-    if (!data || !effectiveItems) return [];
+    if (!data || !merged || !effectiveItems) return [];
     const entries: ProofEntry[] = [];
     for (const item of effectiveItems) {
       const at = item.stocked_at;
@@ -169,10 +198,10 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
       const stockedAt = new Date(at);
       const stored = data.items.find((row) => row.id === item.id)?.stocked_at ?? null;
       let source: readonly { item_id: string; created_at: string; matched_by?: string | null }[] | null;
-      if (stored === at && data.proof?.ok && data.proof.ids.has(item.id)) source = data.proof.rows;
-      else if (stored === at && data.proof && !data.proof.ok) source = null;
-      // Marked here and not reloaded yet (or the demo's in-memory mark): the week's asks cover it, and it shows "measuring".
-      else source = data.asks;
+      if (stored === at && merged.proof?.ok && merged.proof.ids.has(item.id)) source = merged.proof.rows;
+      else if (stored === at && merged.proof && !merged.proof.ok) source = null;
+      // Marked here and not reloaded yet (or the demo's in-memory mark or merge): the week's asks cover it.
+      else source = merged.asks;
       if (!source) {
         entries.push({ item, at, proof: null });
         continue;
@@ -185,7 +214,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
       entries.push({ item, at, proof: stockProof(stockedAt, times, now) });
     }
     return entries;
-  }, [data, effectiveItems, shop.isDemo]);
+  }, [data, merged, effectiveItems, shop.isDemo]);
 
   const stockedInfo = useMemo(() => {
     const map = new Map<string, StockedInfo>();
@@ -258,6 +287,44 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
     await load();
     return null;
   }
+
+  /** Merges one item into another. Resolves to an error message, or null when it worked; then offers Undo. */
+  async function mergeItems(sourceId: string, targetId: string): Promise<string | null> {
+    const st = STOCK_STRINGS[lang];
+    const source = effectiveItems?.find((item) => item.id === sourceId);
+    const target = effectiveItems?.find((item) => item.id === targetId);
+    if (!source || !target) return st.mergeFailed;
+    const text = st.merged(itemName(source, lang), itemName(target, lang));
+    if (shop.isDemo) {
+      const merge: Merge = { source: sourceId, target: targetId };
+      setDemoMerges((prev) => [...prev, merge]);
+      setToast({
+        id: Date.now(),
+        text,
+        undo: async () => {
+          setDemoMerges((prev) => prev.filter((other) => other !== merge));
+          return true;
+        },
+      });
+      return null;
+    }
+    const { data: snapshot, error: mergeError } = await backend().rpc("merge_items", { p_source: sourceId, p_target: targetId });
+    if (mergeError || !snapshot) return st.mergeFailed;
+    await load();
+    setToast({
+      id: Date.now(),
+      text,
+      undo: async () => {
+        const undone = await backend().rpc("unmerge_items", { p_snapshot: snapshot });
+        if (undone.error) return false;
+        await load();
+        return true;
+      },
+    });
+    return null;
+  }
+
+  const closeToast = useCallback(() => setToast(null), []);
 
   function exportCsv() {
     if (!report || report.lines.length === 0) return;
@@ -409,7 +476,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
               <h2 id="stock-title">{t.stock.title}</h2>
               <span className="panel-meta">{t.stock.meta}</span>
             </div>
-            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stocked={stockedInfo} onToggleStocked={canToggle ? toggleStocked : undefined} onPrice={setPrice} /> : <LoadingRows rows={6} />}
+            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stocked={stockedInfo} onToggleStocked={canToggle ? toggleStocked : undefined} onPrice={setPrice} onMerge={canMerge && (effectiveItems?.length ?? 0) > 1 ? setMergingId : undefined} /> : <LoadingRows rows={6} />}
           </section>
 
           <div className="side-column">
@@ -451,6 +518,17 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
           </div>
         </div>
       )}
+
+      {mergingId && effectiveItems && effectiveItems.some((item) => item.id === mergingId) && (
+        <MergeDialog
+          source={effectiveItems.find((item) => item.id === mergingId)!}
+          items={effectiveItems}
+          onMerge={(targetId) => mergeItems(mergingId, targetId)}
+          onClose={() => setMergingId(null)}
+        />
+      )}
+
+      {toast && <MergeToast key={toast.id} text={toast.text} onUndo={toast.undo} onDone={closeToast} />}
 
       {supplierOpen && report && (
         <SupplierDialog shopName={shop.name} lines={openLines} onClose={() => setSupplierOpen(false)} />

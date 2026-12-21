@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { money } from "@/lib/format";
+import { countStart } from "@/lib/hero-week";
 import { DEMO_CURRENCY } from "./Fragments";
 import { Magnetic } from "./Magnetic";
 import { useCountUp } from "./useCountUp";
@@ -13,8 +14,9 @@ function ClosingFigure({ lost }: { lost: number | null }) {
   const ref = useRef<HTMLParagraphElement>(null);
   const [inView, setInView] = useState(false);
   const reduced = useReducedMotion();
-  // With reduced motion the final figure shows at once; otherwise it counts from 0 when seen.
-  const shown = useCountUp(inView || reduced ? lost : null, 1800);
+  // With reduced motion the final figure shows at once; otherwise it waits 10% below the real figure and counts up when seen.
+  const start = lost === null ? 0 : countStart(lost);
+  const shown = useCountUp(lost === null ? null : inView || reduced ? lost : start, 1800, start);
 
   useEffect(() => {
     const el = ref.current;

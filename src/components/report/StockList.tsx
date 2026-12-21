@@ -33,10 +33,12 @@ type Props = {
   stocked?: ReadonlyMap<string, StockedInfo>;
   onToggleStocked?: (itemId: string) => void;
   onPrice: (itemId: string, price: number | null) => Promise<string | null>;
+  /** Opens "Merge into…" for this item; absent where the viewer can't merge. */
+  onMerge?: (itemId: string) => void;
 };
 
 /** Every item asked for this week, most money first, with the words customers actually used. */
-export function StockList({ lines, currency, canEdit, margin, stocked, onToggleStocked, onPrice }: Props) {
+export function StockList({ lines, currency, canEdit, margin, stocked, onToggleStocked, onPrice, onMerge }: Props) {
   const { lang } = useLang();
   const t = STRINGS[lang];
   const [showAll, setShowAll] = useState(false);
@@ -167,6 +169,11 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                   onClick={() => onToggleStocked(line.item.id)}
                 >
                   {isStocked ? t.stocked : t.markStocked}
+                </button>
+              )}
+              {onMerge && (
+                <button type="button" className="merge-button" onClick={() => onMerge(line.item.id)} aria-label={t.mergeAria(displayName(line.item, lang))}>
+                  {t.merge}
                 </button>
               )}
             </div>

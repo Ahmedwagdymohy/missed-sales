@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { backend, visitorTag } from "@/lib/backend";
 import { cleanSaid } from "@/lib/normalize";
+import { groupingNote } from "@/lib/grouping-note";
 import { enqueue, makeQueueStore, newKey, nextToSend, readQueue, retryable, settle, type Pending } from "@/lib/queue";
 import { Mark } from "@/components/Mark";
 import { SPEECH_LANGS } from "@/lib/speech-lang";
@@ -32,6 +33,8 @@ type ShiftRow = {
   state: "waiting" | "sent" | "failed" | "undone";
   item?: Item;
   matchedBy?: MatchedBy;
+  /** Whether AI grouping was working when the server grouped it. */
+  aiOn?: boolean;
   weekCount?: number;
   message?: FailMessage;
 };
@@ -40,7 +43,7 @@ type ShiftRow = {
 type Result = { kind: "sent"; row: ShiftRow } | { kind: "queued"; key: string } | { kind: "failed"; row: ShiftRow };
 
 type Outcome =
-  | { kind: "sent"; item: Item; matchedBy: MatchedBy; weekCount: number }
+  | { kind: "sent"; item: Item; matchedBy: MatchedBy; aiOn: boolean; weekCount: number }
   | { kind: "rejected"; message: FailMessage }
   | { kind: "retry" };
 
@@ -170,9 +173,9 @@ async function post(code: string, entry: Pending, sentAt: string): Promise<Outco
   } catch {
     return { kind: "retry" };
   }
-  const body: { message?: string; item?: Item; matchedBy?: MatchedBy; weekCount?: number } = await response.json().catch(() => ({}));
+  const body: { message?: string; item?: Item; matchedBy?: MatchedBy; aiOn?: boolean; weekCount?: number } = await response.json().catch(() => ({}));
   if (response.ok && body.item) {
-    return { kind: "sent", item: body.item, matchedBy: body.matchedBy ?? "known", weekCount: body.weekCount ?? 1 };
+    return { kind: "sent", item: body.item, matchedBy: body.matchedBy ?? "known", aiOn: body.aiOn === true, weekCount: body.weekCount ?? 1 };
   }
   if (response.ok || retryable(response.status)) return { kind: "retry" };
   return { kind: "rejected", message: body.message ? { kind: "server", text: body.message } : { kind: "refused" } };
@@ -222,7 +225,7 @@ function claimAsk(code: string, key: string): void {
 }
 
 function sentRow(entry: Pending, outcome: Extract<Outcome, { kind: "sent" }>): ShiftRow {
-  return { key: entry.key, said: entry.said, askedAt: entry.askedAt, state: "sent", item: outcome.item, matchedBy: outcome.matchedBy, weekCount: outcome.weekCount };
+  return { key: entry.key, said: entry.said, askedAt: entry.askedAt, state: "sent", item: outcome.item, matchedBy: outcome.matchedBy, aiOn: outcome.aiOn, weekCount: outcome.weekCount };
 }
 
 function waitingRow(entry: Pending): ShiftRow {
@@ -238,8 +241,19 @@ function tooOld(entry: Pending): boolean {
   return Number.isFinite(asked) && Date.now() - asked > GIVE_UP_AFTER_MS;
 }
 
-export function Counter({ code, shop, frequent }: { code: string; shop: { name: string; area: string | null; isDemo: boolean }; frequent: Frequent[] }) {
-  const [said, setSaid] = useState("");
+export function Counter({
+  code,
+  shop,
+  frequent,
+  initialSaid = "",
+}: {
+  code: string;
+  shop: { name: string; area: string | null; isDemo: boolean };
+  frequent: Frequent[];
+  /** Words to start with (from the landing page's field); recorded only when the person presses Record. */
+  initialSaid?: string;
+}) {
+  const [said, setSaid] = useState(initialSaid);
   const [via, setVia] = useState<"typed" | "voice">("typed");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormError | null>(null);
@@ -703,7 +717,7 @@ export function Counter({ code, shop, frequent }: { code: string; shop: { name: 
                   </p>
                 )}
                 <p className="muted">
-                  {t.how[result.row.matchedBy ?? "known"]} {sentAsked?.lead}
+                  {groupingNote(result.row.matchedBy ?? "known", result.row.aiOn, lang)} {sentAsked?.lead}
                   <strong className="num">{sentAsked?.count}</strong>
                   {sentAsked?.tail}
                 </p>

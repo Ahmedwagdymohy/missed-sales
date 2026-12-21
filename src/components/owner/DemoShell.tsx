@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { AiStatus } from "./AiStatus";
 import { AppShell } from "@/components/AppShell";
 import { useLang } from "@/components/i18n/useLang";
 import { STRINGS } from "./strings";
@@ -20,6 +21,7 @@ export function DemoShell({ children }: { children: React.ReactNode }) {
       <p className="demo-strip">
         {t.demoNoteBefore} <Link href="/c/cafe-nour">{t.demoNoteLink}</Link> {t.demoNoteAfter}
       </p>
+      <AiStatus />
       {children}
     </AppShell>
   );

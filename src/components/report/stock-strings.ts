@@ -58,6 +58,24 @@ const en = {
   saved: (fileName: string) => `Saved ${fileName} to your downloads.`,
   shareFailed: "Couldn't make the picture on this device. Try again, or take a screenshot of this page instead.",
   nothingToShare: "Nothing to share yet: no requests in the last 7 days.",
+  // Merge ("these are the same")
+  merge: "Merge…",
+  mergeAria: (name: string) => `Merge ${name} into another item`,
+  mergeTitle: (name: string) => `Merge “${name}” into…`,
+  mergeIntro: (name: string) =>
+    `Pick the item it is the same as. Its requests and words move there and “${name}” is removed. Later requests in either spelling go to that item.`,
+  mergeFilter: "Find an item",
+  mergeNone: "No other item matches.",
+  mergeConfirm: (name: string) => `Merge into “${name}”`,
+  mergePick: "Pick an item",
+  mergeBusy: "Merging…",
+  cancel: "Cancel",
+  mergeFailed: "The items weren't merged. Check the connection and try again.",
+  merged: (source: string, target: string) => `Merged “${source}” into “${target}”.`,
+  undoMerge: "Undo",
+  undoingMerge: "Undoing…",
+  unmerged: "Merge undone.",
+  unmergeFailed: "The merge couldn't be undone. Reload the page; the requests are safe on the merged item.",
 };
 
 /** "the week before", "the 2 weeks before", ... as the object of "in" / "over". */
@@ -117,6 +135,23 @@ const ar: typeof en = {
   saved: (fileName: string) => `حُفظت الصورة ${isolate(fileName)} في مجلد التنزيلات.`,
   shareFailed: "تعذّر تجهيز الصورة على هذا الجهاز. حاول مرة أخرى، أو التقط صورة للشاشة بدلًا من ذلك.",
   nothingToShare: "لا شيء للمشاركة بعد: لا طلبات في آخر 7 أيام.",
+  merge: "دمج…",
+  mergeAria: (name: string) => `دمج ${name} مع صنف آخر`,
+  mergeTitle: (name: string) => `دمج «${name}» مع…`,
+  mergeIntro: (name: string) =>
+    `اختر الصنف المطابق له. تنتقل طلباته وكلماته إليه ويُحذف «${name}». وتذهب الطلبات اللاحقة بأي من التهجئتين إلى ذلك الصنف.`,
+  mergeFilter: "ابحث عن صنف",
+  mergeNone: "لا يوجد صنف آخر مطابق.",
+  mergeConfirm: (name: string) => `دمج مع «${name}»`,
+  mergePick: "اختر صنفًا",
+  mergeBusy: "جارٍ الدمج…",
+  cancel: "إلغاء",
+  mergeFailed: "لم يتم الدمج. تحقق من الاتصال وحاول مرة أخرى.",
+  merged: (source: string, target: string) => `دُمج «${source}» مع «${target}».`,
+  undoMerge: "تراجع",
+  undoingMerge: "جارٍ التراجع…",
+  unmerged: "أُلغي الدمج.",
+  unmergeFailed: "تعذّر إلغاء الدمج. أعد تحميل الصفحة؛ الطلبات محفوظة في الصنف المدموج.",
 };
 
 export const STRINGS = { en, ar } as const satisfies Record<Lang, typeof en>;

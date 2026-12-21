@@ -2,7 +2,7 @@
 
 Your till records what you sold. Missed Sales records what customers asked for and didn't get.
 
-Staff at a café, pharmacy or corner-shop counter type every "sorry, we don't have it" on a phone in any language, or say it in one of eight. Amazon Bedrock groups the requests ("almond croissant", "كرواسون لوز" and "croissant amande" become one item). Each week the owner sees what those requests cost in lost sales and what to stock first, with a supplier list ready to send on WhatsApp.
+Staff at a café, pharmacy or corner-shop counter type every "sorry, we don't have it" on a phone in any language, or say it in one of eight. The requests are grouped into items ("almond croissant", "كرواسون لوز" and "croissant amande" become one item): first by words the shop has heard before, including a starter list of common requests in English, Arabic, Franco-Arabic, French and Spanish, then by close spelling, and, when AI grouping is on, by Amazon Bedrock. Whatever is left over, the owner can merge. Each week the owner sees what those requests cost in lost sales and what to stock first, with a supplier list ready to send on WhatsApp.
 
 Built for the AWS "Amplify your Ideas" competition, category **Commercial potential**.
 
@@ -24,11 +24,11 @@ Built for the AWS "Amplify your Ideas" competition, category **Commercial potent
 
 1. **The counter** (`/c/<code>`) needs no login. Each shop has a random counter code in its QR link. Requests go to `POST /api/asks`, which validates the input, rate-limits by IP and writes with the server's service-role client.
 2. **Grouping** (`src/lib/server/group.ts`) tries, in order:
-   - a word this shop has heard before (free, instant);
-   - Amazon Bedrock (Converse API, temperature 0), which answers with strict JSON: either an existing item id or a new item with an English name (and an Arabic name where the shop uses Arabic) and a typical price. The answer is validated before anything is saved;
-   - a fuzzy match, only when AI is not configured.
+   - a word this shop has heard before (free, instant). A new shop can start with a hand-written list of common requests for its kind (`src/lib/starter-items.ts`), so words in several languages and scripts group from the first day with no AI;
+   - when AI grouping is on, Amazon Bedrock (Converse API, temperature 0), which answers with strict JSON: either an existing item id or a new item with an English name (and an Arabic name where the shop uses Arabic) and a typical price. The answer is validated before anything is saved;
+   - a fuzzy match, when AI grouping is off or Bedrock does not answer.
 
-   Each new word is remembered, so Bedrock sees it only once.
+   Each new word is remembered, so Bedrock sees it only once. The counter says which of these grouped each request, and the sample café's owner page shows whether AI grouping is on (`GET /api/status`). When it is off, a new word becomes a new item, and the owner can merge two items that are the same ("Merge…" on a stock line).
 3. **The owner's week** (`/shops/<id>`) is read in the browser through the Amplify Data API. Row level security means owners only see their own shops. Lost money = asks × price. AI-estimated prices are marked "est." until the owner sets their own.
 
 Stack: Next.js 16 (App Router, React 19), AWS Amplify Gen 3 (managed Postgres, Data API, email and password auth), Amazon Bedrock. Text in any script is normalised before matching (`src/lib/normalize.ts`); Arabic, for example, has its letter variants and diacritics folded.

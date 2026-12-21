@@ -11,7 +11,7 @@ const STEPS = [
   },
   {
     line: "Then it joins the others.",
-    more: "“almond croissant”, “كرواسون لوز” and “croissant amande” become one item. Words the counter has heard before cost nothing; new ones go to Amazon Bedrock once.",
+    more: "“almond croissant”, “كرواسون لوز” and “croissant amande” become one item. Words heard before and close spellings join at once, at no cost. When AI grouping is on, a new word goes to Amazon Bedrock once.",
   },
   {
     line: "On Sunday, you see the bill.",

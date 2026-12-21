@@ -4,14 +4,14 @@ import { tween } from "@/lib/motion";
 import { useReducedMotion } from "./useReducedMotion";
 
 /**
- * Counts up to a real figure. Null while the figure is unknown; from 0 to the first figure, then
+ * Counts up to a real figure. Null while the figure is unknown; from `start` (0 unless given) to the first figure, then
  * from the shown value to any later one. Whole numbers in between, exactly the target at the end.
  * With reduced motion the target is returned at once. State is set only inside rAF callbacks.
  */
-export function useCountUp(target: number | null, durationMs = 1400): number | null {
+export function useCountUp(target: number | null, durationMs = 1400, start = 0): number | null {
   const reduced = useReducedMotion();
-  const [value, setValue] = useState(0);
-  const shown = useRef(0);
+  const [value, setValue] = useState(start);
+  const shown = useRef(start);
 
   useEffect(() => {
     if (target === null) return;

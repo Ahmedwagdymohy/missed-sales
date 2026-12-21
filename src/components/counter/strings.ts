@@ -1,18 +1,7 @@
 import { countOf, type Lang } from "@/lib/i18n";
-import { MATCHED_BY_LABELS, type Matched } from "@/lib/report";
 import { plural } from "@/lib/format";
 import type { ShopRole } from "@/lib/team";
 
-
-function howLabels(lang: Lang): Record<Matched, string> {
-  const labels = MATCHED_BY_LABELS[lang];
-  return {
-    known: `${labels.known}.`,
-    ai: `${labels.ai}.`,
-    fuzzy: `${labels.fuzzy}.`,
-    new: `${labels.new}.`,
-  };
-}
 
 /** "Asked for N times": the part in bold is `count`. */
 type Asked = { lead: string; count: string; tail: string };
@@ -34,7 +23,6 @@ const en = {
   recording: "Recording…",
   empty: "Type or say what the customer asked for.",
   recorded: "Recorded",
-  how: howLabels("en"),
   asked: (n: number): Asked => ({ lead: "Asked for ", count: String(n), tail: ` ${n === 1 ? "time" : "times"} in the last 7 days.` }),
   queued: "Saved on this phone. It will send when you're back online, with this page open.",
   queuedOnline: "Saved on this phone. The server didn't answer, so it will try again shortly, with this page open.",
@@ -84,7 +72,6 @@ const ar: typeof en = {
   recording: "جارٍ التسجيل…",
   empty: "اكتب ما طلبه الزبون أو قله بصوتك.",
   recorded: "سُجّل",
-  how: howLabels("ar"),
   asked: (n: number): Asked => ({
     lead: "طُلب ",
     count: countOf("ar", n, {

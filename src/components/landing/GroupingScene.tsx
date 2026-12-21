@@ -168,8 +168,8 @@ export function GroupingScene() {
         <header className="grouping-head">
           <h2 id="grouping-title">However they say it, it&rsquo;s one item</h2>
           <p className="grouping-copy">
-            Twelve ways of asking, three things to stock. Known words group instantly; new ones go to Amazon Bedrock
-            once.
+            Twelve ways of asking, three things to stock. Words heard before and close spellings group at once. When AI
+            grouping is on, a new word goes to Amazon Bedrock once.
           </p>
         </header>
 

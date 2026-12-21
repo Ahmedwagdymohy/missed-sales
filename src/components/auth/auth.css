@@ -11,3 +11,6 @@
 .auth-switch a { color: var(--text); font-weight: 500; text-underline-offset: 3px; }
 .shop-list { display: grid; gap: 8px; }
 .shop-link { width: 100%; justify-content: space-between; }
+.check-row { display: flex; align-items: flex-start; gap: 10px; font-weight: 500; cursor: pointer; }
+.check-row input { width: 20px; height: 20px; margin-top: 2px; flex: none; accent-color: var(--hue); }
+.starter-field .hint { margin-top: 4px; padding-inline-start: 30px; }

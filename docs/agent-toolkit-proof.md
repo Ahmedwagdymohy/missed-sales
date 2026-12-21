@@ -19,11 +19,13 @@ Missed Sales was built using the **AWS Agent Toolkit** (`aws-amplify` and `amazo
 
 ## 3. Amazon Bedrock Converse + Word-Memory Caching
 
+**Status on the live app (21 Dec 2026):** the Bedrock integration is wired and configured, but every call is currently refused ("Operation not allowed" for Nova Lite in eu-north-1). The app does not hide this: the counter says how each request was grouped, and the sample café's owner page shows "AI grouping: on / off" from `GET /api/status`, which reports whether Bedrock answered the last call. Until Bedrock answers, grouping runs on tiers 1 and 3 below, plus owner merges.
+
 In `src/lib/server/group.ts`, every counter request goes through a 3-tier pipeline:
 
-1. **Per-shop Word-Memory Cache (Free & Instant)**: Text in any script is normalized (`src/lib/normalize.ts`, folding Arabic letter variants and diacritics) and checked against `items.known_words`.
-2. **Amazon Bedrock Converse API (`amazon.nova-lite-v1:0`)**: Unseen phrases are sent via `ConverseCommand` (`src/lib/server/ai.ts`, temperature `0`, strict JSON schema) wired by `aws amplifygen3 integration connect bedrock` (`BEDROCK_REGION` and `BEDROCK_MODEL_ID`). Bedrock either maps the phrase to an existing item ID or creates a new bilingual item (`name_en`, `name_ar`, and an estimated unit price).
-3. **Deterministic Fuzzy Fallback**: When AI credentials are not configured (e.g., offline local dev), `group.ts` falls back to normalized fuzzy matching.
+1. **Per-shop Word-Memory Cache (Free & Instant)**: Text in any script is normalized (`src/lib/normalize.ts`, folding Arabic letter variants and diacritics) and checked against `items.known_words`. New shops can start with a hand-written multilingual list of common requests for their kind (`src/lib/starter-items.ts`), so this tier crosses scripts from day one without AI.
+2. **Amazon Bedrock Converse API (`amazon.nova-lite-v1:0`), when it answers**: Unseen phrases are sent via `ConverseCommand` (`src/lib/server/ai.ts`, temperature `0`, strict JSON schema) wired by `aws amplifygen3 integration connect bedrock` (`BEDROCK_REGION` and `BEDROCK_MODEL_ID`). Bedrock either maps the phrase to an existing item ID or creates a new bilingual item (`name_en`, `name_ar`, and an estimated unit price).
+3. **Deterministic Fuzzy Fallback**: When AI is not configured or Bedrock does not answer (as on the live app today), `group.ts` falls back to normalized fuzzy matching. Anything still split can be joined by the owner with "Merge…" (`merge_items` in `migrations/20261222100000_merge_and_starter_items.sql`).
 
 Every newly recognized phrase is appended to `items.known_words`, so Bedrock is only called once per unique phrasing.
 

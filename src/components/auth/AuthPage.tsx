@@ -6,7 +6,7 @@ import { backend } from "@/lib/backend";
 import { authMessage } from "@/lib/useOwner";
 import { isInviteToken } from "@/lib/team";
 import { Mark } from "@/components/Mark";
-import { ShopFields, readShop, type ShopInput } from "./ShopFields";
+import { ShopFields, addStarterItems, readShop, wantsStarter, type ShopInput } from "./ShopFields";
 import { Field } from "./Field";
 import "./auth.css";
 
@@ -30,6 +30,7 @@ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = "Enter an email address like name@example.com.";
     if (password.length < 8) errors.password = "Use at least 8 characters.";
     const shop = mode === "signup" && !joinToken ? readShop(form, errors) : null;
+    const starter = shop ? wantsStarter(form) : false;
     setFieldErrors(errors);
     if (Object.keys(errors).length) return;
 
@@ -59,7 +60,9 @@ export function AuthPage({ mode }: { mode: "signup" | "login" }) {
         router.push("/shops/new");
         return;
       }
-      router.push(`/shops/${(created.data as { id: string }).id}`);
+      const shopId = (created.data as { id: string }).id;
+      if (starter) await addStarterItems(shopId, shop.kind);
+      router.push(`/shops/${shopId}`);
       return;
     }
     router.push("/shops");

@@ -1,0 +1,68 @@
+/* The hero's receipt card: the sample café's week as a printed total, a dotted rule between lines, and one
+   short motion (three ways of asking settling into one row). Transform and opacity only. */
+
+.receipt {
+  position: relative; z-index: 1; width: min(520px, 100%);
+  background: var(--surface); color: var(--text); border-radius: 8px; padding: 20px 22px 18px;
+  box-shadow: 0 1px 2px rgb(10 10 10 / 0.08), 0 18px 48px -24px rgb(10 10 10 / 0.45);
+  font-variant-numeric: tabular-nums;
+}
+.receipt p, .receipt li { font-size: 14px; line-height: 20px; }
+.receipt-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; color: var(--muted); font-size: 13px !important; padding-bottom: 12px; border-bottom: 1px dashed var(--control); }
+.receipt-shop { color: var(--text); font-weight: 600; }
+.receipt-top { padding: 14px 0 12px; }
+.receipt-lead { font-size: 16px !important; line-height: 22px !important; }
+.receipt-lead strong { font-weight: 700; }
+.receipt-total { margin-top: 2px; font-size: 44px !important; line-height: 50px !important; font-weight: 700; color: var(--hue); letter-spacing: -0.02em; white-space: nowrap; }
+.receipt-total .num { display: inline-block; text-align: left; }
+.receipt-unit { font-size: 18px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+.receipt-loading { display: inline-block; width: 140px; height: 32px; vertical-align: -4px; background: var(--raised); border-radius: 6px; }
+
+.receipt-join { padding: 12px 0 4px; border-top: 1px dashed var(--control); }
+.receipt-caption { color: var(--muted); font-size: 13px !important; }
+.receipt-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; padding: 0; list-style: none; }
+.receipt-chip {
+  display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 999px;
+  background: var(--raised); font-size: 14px; font-family: var(--font), var(--font-arabic);
+  animation: receipt-chip 1200ms var(--ease-out) both; animation-delay: calc(500ms + var(--i, 0) * 80ms);
+}
+/* Each chip arrives from its own side, as if heard at a different moment, and settles into the line. */
+.receipt-chip:nth-child(1) { --from: translate(-28px, -16px) rotate(-4deg); }
+.receipt-chip:nth-child(2) { --from: translate(22px, -22px) rotate(3deg); }
+.receipt-chip:nth-child(3) { --from: translate(36px, 10px) rotate(-2deg); }
+@keyframes receipt-chip { 0% { opacity: 0; transform: var(--from); } 35% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+
+.receipt-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 12px; padding: 9px 0; border-bottom: 1px dotted var(--control); }
+.receipt-rows { margin: 0; padding: 0; list-style: none; }
+.receipt-rows .receipt-row:last-child { border-bottom: 0; }
+.receipt-name { min-width: 0; font-weight: 500; }
+.receipt-ar { display: block; width: fit-content; color: var(--muted); font-weight: 400; font-size: 13px; font-family: var(--font-arabic), var(--font); }
+.receipt-asks { color: var(--muted); white-space: nowrap; }
+.receipt-lost { font-weight: 700; white-space: nowrap; text-align: right; min-width: 9ch; }
+.receipt-first { position: relative; isolation: isolate; padding: 10px 8px; margin: 0 -8px; border-radius: 6px; border-bottom-style: solid; }
+.receipt-first::after {
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 6px; pointer-events: none;
+  background: var(--hue-pale); box-shadow: inset 0 0 0 2px var(--hue);
+  animation: receipt-hit 1100ms var(--ease-out) both 1500ms;
+}
+.receipt-first .receipt-lost { color: var(--hue); }
+@keyframes receipt-hit { 0% { opacity: 0; } 25% { opacity: 1; } 100% { opacity: 0.35; } }
+
+.receipt-try { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--control); display: grid; gap: 8px; }
+.receipt-try-label { font-weight: 600; font-size: 15px; }
+.receipt-try-row { display: flex; gap: 8px; }
+.receipt-input { flex: 1; min-width: 0; height: 44px; font-size: 16px; }
+.receipt-try-row .button { height: 44px; flex: none; }
+.receipt-try-hint { color: var(--muted); font-size: 13px !important; line-height: 18px !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .receipt-chip, .receipt-first::after { animation: none !important; }
+  .receipt-first::after { opacity: 0.35; }
+}
+
+@media (max-width: 720px) {
+  .receipt { width: 100%; padding: 16px 14px 14px; }
+  .receipt-total { font-size: 38px !important; line-height: 44px !important; }
+  .receipt-row { gap: 8px; }
+  .receipt-lost { min-width: 0; }
+}

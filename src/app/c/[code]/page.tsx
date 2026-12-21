@@ -11,9 +11,18 @@ export const metadata: Metadata = { title: "Counter · Missed Sales" };
 
 type ShopRow = { id: string; name: string; area: string | null; currency: string; is_demo: boolean };
 
-export default async function CounterPage({ params }: { params: Promise<{ code: string }> }) {
+export default async function CounterPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ code: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   await connection();
   const { code } = await params;
+  // Words typed on the landing page arrive as ?said=…; they fill the field, and nothing is recorded until Record is pressed.
+  const saidParam = (await searchParams).said;
+  const initialSaid = typeof saidParam === "string" ? saidParam.replace(/\s+/g, " ").trim().slice(0, 120) : "";
   const backend = adminBackend();
   const shopResult = await backend
     .from("shops")
@@ -66,7 +75,7 @@ export default async function CounterPage({ params }: { params: Promise<{ code: 
   return (
     <main className="counter-page">
       <LangProvider initial={lang}>
-        <Counter code={code} shop={{ name: shop.name, area: shop.area, isDemo: shop.is_demo }} frequent={frequent} />
+        <Counter code={code} shop={{ name: shop.name, area: shop.area, isDemo: shop.is_demo }} frequent={frequent} initialSaid={initialSaid} />
       </LangProvider>
     </main>
   );

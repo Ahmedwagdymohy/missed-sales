@@ -6,13 +6,14 @@ import { Mark } from "@/components/Mark";
 import { findFuzzy, findKnownWord } from "@/lib/match";
 import { money } from "@/lib/format";
 import { DEMO_COUNTER_CODE, visitorTag } from "@/lib/backend";
-import { matchedByLabel, type Matched } from "@/lib/report";
+import { groupingNote, type GroupedBy } from "@/lib/grouping-note";
 import { useLang } from "@/components/i18n/useLang";
 import { DEMO_CURRENCY } from "./Fragments";
 import { HowItWorks } from "./HowItWorks";
 import { ClosingDialog } from "./Closing";
 import { Magnetic } from "./Magnetic";
-import { HeroStage } from "./HeroStage";
+import { HeroReceipt } from "./HeroReceipt";
+import { heroWeek, type HeroWeek } from "@/lib/hero-week";
 import { GroupingScene } from "./GroupingScene";
 import { Marquee } from "./Marquee";
 import { MARQUEE_ROWS } from "./asks";
@@ -29,7 +30,7 @@ const QUESTIONS = [
   },
   {
     q: "Does it understand my language?",
-    a: "Yes. Staff can type in any language or script, with typos and brand names, or speak in one of eight languages, and Amazon Bedrock groups what they mean. “almond croissant”, “كرواسون لوز” and “croissant amande” all land on one item.",
+    a: "Staff can type in any language or script, with typos, or speak in one of eight languages. Words the shop has heard before and close spellings join their item at once, and a new shop can start with common requests already known in English, Arabic, Franco-Arabic, French and Spanish. When AI grouping is on, Amazon Bedrock also joins new words to the item they really mean. Anything left over, the owner can merge into the right item.",
   },
   {
     q: "What currency does it use?",
@@ -37,20 +38,22 @@ const QUESTIONS = [
   },
   {
     q: "What does the AI actually do?",
-    a: "When the counter hears a word it hasn't heard before, Amazon Bedrock decides whether it is one of your items or a new one, and suggests a name and a typical price. That word is then remembered, so it is never sent twice.",
+    a: "When AI grouping is on and the counter hears a word it hasn't heard before, Amazon Bedrock decides whether it is one of your items or a new one, and suggests a name and a typical price. The word is then remembered, so it is never sent twice. When AI grouping is off, the counter still works: it uses words heard before and close spellings, and a new word becomes a new item the owner can merge. The sample café's owner page shows which one is running.",
   },
   {
     q: "Where do the prices come from?",
-    a: "You set the price of each item. Until you do, the AI's estimate is used and marked “est.”, and items without any price are counted but not added to the total.",
+    a: "You set the price of each item. Until you do, an AI estimate is used where there is one, marked “est.”, and items without any price are counted but not added to the total.",
   },
   {
     q: "What if the internet drops?",
-    a: "The counter page says the request wasn't saved and keeps the words in the box, so staff can press Record again when the connection is back.",
+    a: "Requests are saved on the phone and sent when it's back online, as long as the counter page stays open.",
   },
 ] as const;
 
-export function Landing() {
+/** `initialWeek` is the sample café's week read on the server; null when that read failed, and the browser loads it. */
+export function Landing({ initialWeek = null }: { initialWeek?: HeroWeek | null }) {
   const { items, report, reload } = useDemoWeek();
+  const week = useMemo(() => initialWeek ?? (report ? heroWeek(report) : null), [initialWeek, report]);
   useReveal();
 
   return (
@@ -93,7 +96,7 @@ export function Landing() {
           </div>
         </div>
         <div className="hero-stage hero-stage-enter">
-          <HeroStage report={report} />
+          <HeroReceipt week={week} />
         </div>
       </header>
 
@@ -123,7 +126,7 @@ export function Landing() {
 
       <Questions />
 
-      <ClosingDialog lost={report?.lost ?? null} />
+      <ClosingDialog lost={week?.lost ?? null} />
 
       <footer className="site-footer">
         <div className="tile tile-statement">
@@ -161,7 +164,7 @@ function TryIt({ items, onRecorded }: { items: ReturnType<typeof useDemoWeek>["i
   const [said, setSaid] = useState("oatly");
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [message, setMessage] = useState("");
-  const [savedMatch, setSavedMatch] = useState<Matched | null>(null);
+  const [savedMatch, setSavedMatch] = useState<{ by: GroupedBy; aiOn: boolean } | null>(null);
   const match = useMemo(() => (items && said.trim() ? findKnownWord(items, said) ?? findFuzzy(items, said) : undefined), [items, said]);
 
   async function record() {
@@ -179,7 +182,7 @@ function TryIt({ items, onRecorded }: { items: ReturnType<typeof useDemoWeek>["i
         return;
       }
       setStatus("saved");
-      setSavedMatch(body.matchedBy ?? null);
+      setSavedMatch(body.matchedBy ? { by: body.matchedBy, aiOn: body.aiOn === true } : null);
       setMessage(`Recorded as ${body.item.name_en}. It is now in the sample café's week.`);
       onRecorded();
     } catch {
@@ -231,7 +234,9 @@ function TryIt({ items, onRecorded }: { items: ReturnType<typeof useDemoWeek>["i
         ) : (
           <>
             <p className="try-item">→ Not one of the café&apos;s items yet</p>
-            <p className="fragment-sub">Record it and Amazon Bedrock names it, or joins it to an item it really is, in any language.</p>
+            <p className="fragment-sub">
+              Record it. When AI grouping is on, Amazon Bedrock joins it to the item it really is, in any language, or names a new one. When it is off, it starts a new item the owner can merge later.
+            </p>
           </>
         )}
         <div className="try-actions">
@@ -247,9 +252,8 @@ function TryIt({ items, onRecorded }: { items: ReturnType<typeof useDemoWeek>["i
               <>
                 {" "}
                 <strong className="try-matched" dir={lang === "ar" ? "rtl" : "ltr"}>
-                  {matchedByLabel(savedMatch, lang)}
+                  {groupingNote(savedMatch.by, savedMatch.aiOn, lang)}
                 </strong>
-                .
               </>
             )}
           </p>

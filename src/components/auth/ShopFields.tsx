@@ -1,6 +1,8 @@
 "use client";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { backend } from "@/lib/backend";
 import { CURRENCIES, guessCurrency } from "@/lib/currency";
+import { isStarterKind, starterRows } from "@/lib/starter-items";
 import { Field } from "./Field";
 
 export type ShopInput = { name: string; kind: string; area: string | null; currency: string };
@@ -24,19 +26,41 @@ export function readShop(form: FormData, errors: Record<string, string>): ShopIn
   return { name, kind: KINDS.some(([value]) => value === kind) ? kind : "other", area: area || null, currency };
 }
 
+/** Whether the owner asked to start with common requests (the box is only shown for kinds that have them). */
+export function wantsStarter(form: FormData): boolean {
+  return form.get("starter") === "on" && isStarterKind(String(form.get("kind") ?? ""));
+}
+
+/**
+ * Adds the common requests for this kind of shop as items with their known words. Best effort: the shop
+ * already exists, so a failure here only means it starts empty, as it did before.
+ */
+export async function addStarterItems(shopId: string, kind: string): Promise<void> {
+  const rows = starterRows(kind);
+  if (rows.length === 0) return;
+  try {
+    const { error } = await backend().rpc("add_starter_items", { p_shop: shopId, p_items: rows });
+    if (error) console.error("Starter items were not added", error.code);
+  } catch {
+    // The shop is saved; the owner's counter still works without them.
+  }
+}
+
 function noSubscribe() {
   return () => {};
 }
 
 export function ShopFields({ errors, defaults }: { errors: Partial<Record<string, string>>; defaults?: { name?: string; kind?: string } }) {
   const guess = useSyncExternalStore(noSubscribe, () => guessCurrency(navigator.language), () => "USD");
+  const initialKind = KINDS.some(([value]) => value === defaults?.kind) ? (defaults?.kind as string) : "cafe";
+  const [kind, setKind] = useState(initialKind);
   return (
     <>
       <Field id="shopName" label="Shop name" error={errors.name}>
         <input id="shopName" name="shopName" className="input" maxLength={80} defaultValue={defaults?.name} autoComplete="organization" aria-invalid={Boolean(errors.name) || undefined} aria-describedby={errors.name ? "shopName-error" : undefined} />
       </Field>
       <Field id="kind" label="What kind of shop">
-        <select id="kind" name="kind" className="input" defaultValue={KINDS.some(([value]) => value === defaults?.kind) ? defaults?.kind : "cafe"}>
+        <select id="kind" name="kind" className="input" value={kind} onChange={(event) => setKind(event.target.value)}>
           {KINDS.map(([value, label]) => (
             <option key={value} value={value}>
               {label}
@@ -58,6 +82,17 @@ export function ShopFields({ errors, defaults }: { errors: Partial<Record<string
           </select>
         </Field>
       </div>
+      {isStarterKind(kind) && (
+        <div className="field starter-field">
+          <label className="check-row" htmlFor="starter">
+            <input id="starter" name="starter" type="checkbox" defaultChecked aria-describedby="starter-hint" />
+            <span>Start with common requests (recommended)</span>
+          </label>
+          <p id="starter-hint" className="hint">
+            About 25 things customers often ask a {KINDS.find(([value]) => value === kind)?.[1].toLowerCase()} for, with the words they use in English, Arabic, Franco-Arabic, French and Spanish. Requests in any of those then group from the first day. No prices; you set those, and you can merge or ignore any item.
+          </p>
+        </div>
+      )}
     </>
   );
 }

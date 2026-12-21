@@ -143,3 +143,8 @@ a { color: inherit; }
 .demo-strip a { font-weight: 500; text-underline-offset: 3px; }
 .canvas .demo-strip { margin-bottom: 20px; }
 .sign-out { border: 0; background: none; width: 100%; cursor: pointer; text-align: start; }
+
+/* AI grouping status on the sample café's owner page. */
+.ai-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -8px 0 20px; font-size: 13px; line-height: 18px; }
+.ai-status-chip.is-on { background: var(--pill-positive-bg); color: var(--pill-positive-ink); }
+.ai-status-chip.is-off { background: var(--pill-neutral-bg); color: var(--pill-neutral-ink); }

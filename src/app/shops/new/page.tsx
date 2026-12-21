@@ -5,7 +5,7 @@ import { useState } from "react";
 import { backend } from "@/lib/backend";
 import { useOwner } from "@/lib/useOwner";
 import { Mark } from "@/components/Mark";
-import { ShopFields, readShop } from "@/components/auth/ShopFields";
+import { ShopFields, addStarterItems, readShop, wantsStarter } from "@/components/auth/ShopFields";
 import "@/components/auth/auth.css";
 
 export default function NewShopPage() {
@@ -18,17 +18,22 @@ export default function NewShopPage() {
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const found: Record<string, string> = {};
-    const shop = readShop(new FormData(event.currentTarget), found);
+    const form = new FormData(event.currentTarget);
+    const shop = readShop(form, found);
+    const starter = wantsStarter(form);
     setErrors(found);
     if (Object.keys(found).length) return;
     setBusy(true);
     const created = await backend().from("shops").insert(shop).select("id").single();
-    setBusy(false);
     if (created.error || !created.data) {
+      setBusy(false);
       setError("The shop wasn't saved. Check the connection and press Add shop again.");
       return;
     }
-    router.push(`/shops/${(created.data as { id: string }).id}`);
+    const shopId = (created.data as { id: string }).id;
+    if (starter) await addStarterItems(shopId, shop.kind);
+    setBusy(false);
+    router.push(`/shops/${shopId}`);
   }
 
   return (

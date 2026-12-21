@@ -262,3 +262,23 @@
 @media (max-width: 720px) {
   .proof-main { flex-basis: 100%; }
 }
+
+/* Merge ("these are the same"): the dialog, the row action and the undo toast. */
+.merge-filter { width: 100%; margin-block-start: 14px; height: 40px; }
+.merge-options { display: grid; gap: 2px; max-height: min(320px, 45svh); overflow-y: auto; margin-block-start: 10px; padding: 2px; }
+.merge-option { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 10px; border-radius: 8px; cursor: pointer; }
+.merge-option:hover { background: var(--raised); }
+.merge-option.is-picked { background: var(--hue-pale); }
+.merge-option input { width: 18px; height: 18px; flex: none; accent-color: var(--hue); }
+.merge-empty { margin-block-start: 12px; }
+.merge-error { min-height: 20px; margin-block-start: 8px; }
+.merge-button { display: block; margin-inline-start: auto; margin-block-start: 6px; background: none; border: 0; padding: 4px 0; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.merge-button:hover { color: var(--text); }
+.merge-toast {
+  position: fixed; inset-inline: 16px; bottom: 16px; z-index: 50; margin-inline: auto; width: fit-content; max-width: min(560px, calc(100vw - 32px));
+  display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 18px; border-radius: 10px;
+  background: var(--text); color: var(--surface); font-size: 14px; line-height: 20px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.22);
+}
+.merge-toast .button { flex: none; min-height: 36px; background: var(--surface); color: var(--text); }
+.merge-names { display: grid; gap: 1px; }
+.merge-alt { width: fit-content; font-size: 13px; }

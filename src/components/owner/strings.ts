@@ -32,6 +32,11 @@ const en = {
   demoNoteBefore: "A sample café with invented requests. Prices are set by the owner, or estimated by AI where marked “est.”.",
   demoNoteLink: "Be a customer at its counter",
   demoNoteAfter: "and your requests appear here within 10 seconds.",
+  aiStatus: { checking: "AI grouping: checking", on: "AI grouping: on", off: "AI grouping: off" },
+  aiStatusHelp: {
+    on: "New words are grouped by Amazon Bedrock, after words heard before and close spellings.",
+    off: "Words heard before and close spellings are grouped; other new words become new items the owner can merge.",
+  },
 };
 
 const ar: typeof en = {
@@ -60,6 +65,11 @@ const ar: typeof en = {
   demoNoteBefore: "مقهى تجريبي بطلبات افتراضية. الأسعار يحددها صاحب المتجر، أو يقدّرها الذكاء الاصطناعي حيث تظهر كلمة «تقديري».",
   demoNoteLink: "جرّب دور الزبون عند كاشيره",
   demoNoteAfter: "وستظهر طلباتك هنا خلال 10 ثوانٍ.",
+  aiStatus: { checking: "التجميع بالذكاء الاصطناعي: جارٍ التحقق", on: "التجميع بالذكاء الاصطناعي: يعمل", off: "التجميع بالذكاء الاصطناعي: متوقف" },
+  aiStatusHelp: {
+    on: "تُجمَّع الكلمات الجديدة عبر Amazon Bedrock، بعد الكلمات المسموعة من قبل والتهجئات القريبة.",
+    off: "تُجمَّع الكلمات المسموعة من قبل والتهجئات القريبة، وتصبح الكلمات الجديدة الأخرى أصنافًا جديدة يمكن للمالك دمجها.",
+  },
 };
 
 export const STRINGS = { en, ar } as const satisfies Record<Lang, typeof en>;
