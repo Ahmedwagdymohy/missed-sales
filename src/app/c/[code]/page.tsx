@@ -6,10 +6,11 @@ import { LangProvider } from "@/components/i18n/LangProvider";
 import { langFromRequest } from "@/lib/i18n-server";
 import { Mark } from "@/components/Mark";
 import { adminBackend, refreshDemoShop } from "@/lib/server/admin";
+import { isStarterKind, STARTER_ITEMS } from "@/lib/starter-items";
 
 export const metadata: Metadata = { title: "Counter · Missed Sales" };
 
-type ShopRow = { id: string; name: string; area: string | null; currency: string; is_demo: boolean };
+type ShopRow = { id: string; name: string; area: string | null; kind: string; currency: string; is_demo: boolean };
 
 export default async function CounterPage({
   params,
@@ -26,7 +27,7 @@ export default async function CounterPage({
   const backend = adminBackend();
   const shopResult = await backend
     .from("shops")
-    .select("id, name, area, currency, is_demo")
+    .select("id, name, area, kind, currency, is_demo")
     .eq("counter_code", code.slice(0, 40))
     .maybeSingle();
   const shop = shopResult.data as ShopRow | null;
@@ -68,14 +69,19 @@ export default async function CounterPage({
     entry.asks += 1;
     counts.set(row.item_id, entry);
   }
-  const frequent = [...counts.values()].sort((a, b) => b.asks - a.asks).slice(0, 6);
+  const frequent = [...counts.values()].sort((a, b) => b.asks - a.asks).slice(0, 8);
+  // A shop with no requests this week still gets one-tap chips: the common requests for its kind (none for "other").
+  const starters =
+    frequent.length === 0 && isStarterKind(shop.kind)
+      ? STARTER_ITEMS[shop.kind].slice(0, 8).map((item) => ({ name_en: item.en, name_ar: item.ar }))
+      : [];
 
   const lang = await langFromRequest();
 
   return (
     <main className="counter-page">
       <LangProvider initial={lang}>
-        <Counter code={code} shop={{ name: shop.name, area: shop.area, isDemo: shop.is_demo }} frequent={frequent} initialSaid={initialSaid} />
+        <Counter code={code} shop={{ name: shop.name, area: shop.area, isDemo: shop.is_demo }} frequent={frequent} starters={starters} initialSaid={initialSaid} />
       </LangProvider>
     </main>
   );

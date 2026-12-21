@@ -1,0 +1,22 @@
+/* The sample café's three-step guide: one slim strip, the next step in ink, done steps ticked. */
+.demo-path-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.demo-path-step { min-width: 0; }
+.demo-path-link {
+  display: flex; align-items: center; gap: 8px; height: 100%; min-height: 44px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--muted);
+  font-size: 13px; line-height: 17px; text-decoration: none;
+}
+a.demo-path-link:hover { border-color: var(--control); color: var(--text); }
+.demo-path-mark {
+  flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  border: 1px solid var(--control); font-size: 12px; font-weight: 600;
+}
+.demo-path-text { min-width: 0; overflow-wrap: anywhere; }
+.demo-path-step.is-next .demo-path-link { border-color: var(--text); color: var(--text); font-weight: 500; }
+.demo-path-step.is-next .demo-path-mark { background: var(--text); border-color: var(--text); color: var(--surface); }
+.demo-path-step.is-done .demo-path-mark { background: var(--hue-pale); border-color: var(--hue); color: #123f80; }
+.demo-path-step.is-done .demo-path-link { color: var(--text); }
+@media (max-width: 420px) {
+  .demo-path-link { flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px; font-size: 12px; line-height: 15px; }
+}
+.demo-path-week { max-width: 720px; margin-bottom: 12px; }

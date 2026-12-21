@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { AiStatus } from "./AiStatus";
+import { DemoPath } from "@/components/demo/DemoPath";
 import { AppShell } from "@/components/AppShell";
 import { useLang } from "@/components/i18n/useLang";
 import { STRINGS } from "./strings";
@@ -18,6 +19,9 @@ export function DemoShell({ children }: { children: React.ReactNode }) {
       ]}
       footLinks={[{ href: "/signup", label: t.setUpOwn, icon: "shops" }]}
     >
+      <div className="demo-path-week">
+        <DemoPath here="week" />
+      </div>
       <p className="demo-strip">
         {t.demoNoteBefore} <Link href="/c/cafe-nour">{t.demoNoteLink}</Link> {t.demoNoteAfter}
       </p>

@@ -8,10 +8,7 @@ type Asked = { lead: string; count: string; tail: string };
 
 const en = {
   offline: "You're offline. Requests are saved on this phone and sent when you're back online, with this page open.",
-  demoBefore:
-    "This is the counter of Café Nour, a sample café. A customer just asked for something it doesn't have: type it in any language, or say it. Do it three times, then ",
-  demoLink: "open the owner's week",
-  demoAfter: ".",
+  demoLine: "This is the counter of Café Nour, a sample café. Be the customer: ask for something it doesn't have, in any language.",
   title: "What did they ask for?",
   saidLabel: "What the customer asked for, in any language",
   placeholder: "oat milk, leche de avena, a brand…",
@@ -34,6 +31,8 @@ const en = {
   openQuote: "“",
   closeQuote: "”",
   frequentTitle: "Asked again? One tap",
+  startersTitle: "Common requests: one tap",
+  typeIt: "Or type it, in any language",
   shiftTitle: "Recorded on this phone",
   waiting: (n: number): string => `${plural(n, "request")} waiting to send`,
   retrySoon: "· trying again shortly",
@@ -57,10 +56,7 @@ const en = {
 
 const ar: typeof en = {
   offline: "أنت غير متصل الآن. تُحفظ الطلبات على هذا الهاتف وتُرسَل عند عودة الاتصال، ما دامت هذه الصفحة مفتوحة.",
-  demoBefore:
-    "هذه شاشة الكاشير في مقهى نور، وهو مقهى تجريبي. طلب زبون للتو شيئًا غير متوفر: اكتبه بأي لغة، أو قله بصوتك. كرّر ذلك ثلاث مرات، ثم ",
-  demoLink: "افتح تقرير المالك الأسبوعي",
-  demoAfter: ".",
+  demoLine: "هذه شاشة الكاشير في مقهى نور، وهو مقهى تجريبي. كن الزبون: اطلب شيئًا غير متوفر فيه، بأي لغة.",
   title: "ماذا طلب الزبون؟",
   saidLabel: "ما طلبه الزبون، بأي لغة",
   placeholder: "حليب شوفان، oat milk، اسم ماركة…",
@@ -90,6 +86,8 @@ const ar: typeof en = {
   openQuote: "«",
   closeQuote: "»",
   frequentTitle: "طُلب مرة أخرى؟ بلمسة واحدة",
+  startersTitle: "طلبات شائعة: بلمسة واحدة",
+  typeIt: "أو اكتبه، بأي لغة",
   shiftTitle: "ما سُجّل على هذا الهاتف",
   waiting: (n: number): string =>
     countOf("ar", n, {

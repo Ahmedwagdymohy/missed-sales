@@ -10,6 +10,8 @@ import { SPEECH_LANGS } from "@/lib/speech-lang";
 import { isShopRole, type ShopRole } from "@/lib/team";
 import { LangSwitch } from "@/components/i18n/LangSwitch";
 import { useLang } from "@/components/i18n/useLang";
+import { DemoPath } from "@/components/demo/DemoPath";
+import { markDemoStep } from "@/components/demo/useDemoPath";
 import { useSpeech } from "./useSpeech";
 import { STRINGS } from "./strings";
 import "./counter.css";
@@ -61,6 +63,8 @@ const UNDO_MS = 120_000;
 const FLUSH_EVERY_MS = 15000;
 const GIVE_UP_AFTER_MS = 24 * 60 * 60 * 1000;
 const SHOWN_ROWS = 8;
+/** How long a recorded result stays on screen when nobody touches it. Undo stays on the row for 2 minutes. */
+const TOAST_MS = 6000;
 const KEPT_ROWS = 20;
 
 type Strings = (typeof STRINGS)[keyof typeof STRINGS];
@@ -245,11 +249,14 @@ export function Counter({
   code,
   shop,
   frequent,
+  starters = [],
   initialSaid = "",
 }: {
   code: string;
   shop: { name: string; area: string | null; isDemo: boolean };
   frequent: Frequent[];
+  /** Common requests for this kind of shop, shown as chips while it has no requests of its own yet. */
+  starters?: Item[];
   /** Words to start with (from the landing page's field); recorded only when the person presses Record. */
   initialSaid?: string;
 }) {
@@ -266,6 +273,8 @@ export function Counter({
   /** The words of the last request undone, for the screen reader announcement. */
   const [undoneSaid, setUndoneSaid] = useState<string | null>(null);
   const [counterRole, setCounterRole] = useState<CounterRole | null>(null);
+  /** The pointer or focus is on the result: it stays until they leave it. */
+  const [toastHeld, setToastHeld] = useState(false);
   /** The same role, for send callbacks: claims wait for it, so requests flushed on load are tagged too. */
   const rolePromise = useRef<Promise<CounterRole | null> | null>(null);
   /** Undo pressed while the send was on its way: undone as soon as that send settles. */
@@ -568,6 +577,35 @@ export function Counter({
   }
 
 
+  /** One tap records: the shop's most asked items with their counts (plus what this phone just sent), else starters. */
+  const chips = useMemo((): { item: Item; count: number | null; bumped: boolean }[] => {
+    if (frequent.length === 0) return starters.slice(0, 8).map((item) => ({ item, count: null, bumped: false }));
+    return frequent.slice(0, 8).map((item) => {
+      const added = done.filter((row) => row.state === "sent" && row.item?.name_en === item.name_en).length;
+      return { item, count: item.asks + added, bumped: added > 0 };
+    });
+  }, [frequent, starters, done]);
+
+  // The sample café's guide: step 1 once something is recorded here, step 2 once the server has grouped it.
+  const recordedHere = rows.length > 0;
+  const groupedHere = result?.kind === "sent";
+  useEffect(() => {
+    if (!shop.isDemo) return;
+    if (groupedHere) markDemoStep("grouped");
+    else if (recordedHere) markDemoStep("asked");
+  }, [shop.isDemo, recordedHere, groupedHere]);
+
+  // A recorded result leaves after a few seconds unless it is being used; a queued or failed one stays.
+  const toastKey = result?.kind === "sent" ? result.row.key : null;
+  const toastBusy = toastKey !== null && undoNotes.has(toastKey);
+  useEffect(() => {
+    if (toastKey === null || toastHeld || toastBusy) return;
+    const timer = window.setTimeout(() => {
+      setResult((shown) => (shown?.kind === "sent" && shown.row.key === toastKey ? null : shown));
+    }, TOAST_MS);
+    return () => window.clearTimeout(timer);
+  }, [toastKey, toastHeld, toastBusy]);
+
   return (
     <div className="counter-column" dir={dir} lang={lang}>
       <header className="counter-header">
@@ -608,14 +646,34 @@ export function Counter({
       </p>
 
       {shop.isDemo && (
-        <p className="demo-strip">
-          {t.demoBefore}
-          <Link href="/demo">{t.demoLink}</Link>
-          {t.demoAfter}
-        </p>
+        <div className="demo-intro">
+          <DemoPath here="counter" />
+          <p className="demo-line">{t.demoLine}</p>
+        </div>
       )}
 
       <h1 className="counter-title">{t.title}</h1>
+
+      {chips.length > 0 && (
+        <section className="frequent" aria-labelledby="frequent-title">
+          <h2 id="frequent-title">{frequent.length > 0 ? t.frequentTitle : t.startersTitle}</h2>
+          <ul className="chip-grid">
+            {chips.map((chip) => (
+              <li key={chip.item.name_en}>
+                {/* The chip shows the name in the interface language but always records name_en. */}
+                <button type="button" className="chip chip-big" disabled={busy} onClick={() => void record(chip.item.name_en, "repeat")}>
+                  <bdi className="chip-name">{mainName(chip.item)}</bdi>
+                  {chip.count !== null && (
+                    <span key={chip.count} className={`chip-count num${chip.bumped ? " is-bumped" : ""}`}>
+                      {chip.count}
+                    </span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <form
         className="counter-form"
@@ -624,14 +682,14 @@ export function Counter({
           void record(said, via);
         }}
       >
-        <label htmlFor="said" className="sr-only">
-          {t.saidLabel}
+        <label htmlFor="said" className={chips.length > 0 ? "said-label" : "sr-only"}>
+          {chips.length > 0 ? t.typeIt : t.saidLabel}
         </label>
-        <div className="said-row">
+        <div className={`said-bar${speech.listening ? " is-listening" : ""}`}>
           <input
             ref={input}
             id="said"
-            className="input said-input"
+            className="said-input"
             value={said}
             onChange={(event) => {
               setSaid(event.target.value);
@@ -648,13 +706,18 @@ export function Counter({
           {speech.supported && (
             <button
               type="button"
-              className={`button mic-button${speech.listening ? " is-listening" : ""}`}
+              className={`mic-button${speech.listening ? " is-listening" : ""}`}
               onClick={() => (speech.listening ? speech.stop() : speech.start())}
               aria-pressed={speech.listening}
+              aria-label={speech.listening ? t.listening : t.sayIt}
+              title={speech.listening ? t.listening : t.sayIt}
             >
-              {speech.listening ? t.listening : t.sayIt}
+              <MicIcon />
             </button>
           )}
+          <button type="submit" className="record-button" disabled={busy}>
+            {busy ? t.recording : t.record}
+          </button>
         </div>
         {speech.supported && (
           <div className="lang-row">
@@ -662,7 +725,7 @@ export function Counter({
               {t.listenIn}
             </label>
             {/* Its own choice, apart from the interface language: staff may read English and listen in Arabic. */}
-            <select id="listen-lang" className="input lang-select" value={speech.lang} onChange={(event) => speech.setLang(event.target.value)}>
+            <select id="listen-lang" className="lang-select" value={speech.lang} onChange={(event) => speech.setLang(event.target.value)}>
               {SPEECH_LANGS.map((option) => (
                 <option key={option.code} value={option.code} lang={option.code}>
                   {option.label}
@@ -680,9 +743,6 @@ export function Counter({
             {speech.error ?? t.hint}
           </p>
         )}
-        <button type="submit" className="button button-primary button-large record-button" disabled={busy}>
-          {busy ? t.recording : t.record}
-        </button>
       </form>
 
       <section aria-live="polite" className="result-slot">
@@ -692,13 +752,19 @@ export function Counter({
               result.kind === "queued" ? "result result-queued" : result.kind === "failed" ? "result result-failed" : "result"
             }${resultUndone ? " result-undone" : ""}`}
             key={result.kind === "queued" ? result.key : result.row.key}
+            onPointerEnter={() => setToastHeld(true)}
+            onPointerLeave={() => setToastHeld(false)}
+            onFocus={() => setToastHeld(true)}
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setToastHeld(false);
+            }}
           >
             {result.kind === "sent" && result.row.item && (
               <>
                 {lang === "ar" && result.row.item.name_ar ? (
                   <p className="result-head">
                     {t.recorded} <span className="result-item">{result.row.item.name_ar}</span>{" "}
-                    <span className="muted" lang="en" dir="ltr">
+                    <span className="result-alt" lang="en" dir="ltr">
                       {result.row.item.name_en}
                     </span>
                   </p>
@@ -709,18 +775,21 @@ export function Counter({
                       <bdi>{result.row.item.name_en}</bdi>
                     </span>
                     {result.row.item.name_ar && (
-                      <span className="ar muted" lang="ar" dir="rtl">
+                      <>
                         {" "}
-                        {result.row.item.name_ar}
-                      </span>
+                        <span className="ar result-alt" lang="ar" dir="rtl">
+                          {result.row.item.name_ar}
+                        </span>
+                      </>
                     )}
                   </p>
                 )}
-                <p className="muted">
-                  {groupingNote(result.row.matchedBy ?? "known", result.row.aiOn, lang)} {sentAsked?.lead}
+                <p className="result-count">
+                  {sentAsked?.lead}
                   <strong className="num">{sentAsked?.count}</strong>
                   {sentAsked?.tail}
                 </p>
+                <p className="result-how">{groupingNote(result.row.matchedBy ?? "known", result.row.aiOn, lang)}</p>
               </>
             )}
             {result.kind === "queued" &&
@@ -740,7 +809,7 @@ export function Counter({
                   <bdi>{result.row.said}</bdi>
                   {t.closeQuote}
                 </p>
-                <p className="muted">{failText(result.row.message, t)}</p>
+                <p className="result-how">{failText(result.row.message, t)}</p>
               </>
             )}
             {result.kind !== "failed" && resultRow && undoNoteText(resultRow.key) && undoNotes.get(resultRow.key)?.kind !== "busy" && (
@@ -757,6 +826,7 @@ export function Counter({
                 className="result-dismiss"
                 onClick={() => {
                   setResult(null);
+                  setToastHeld(false);
                   input.current?.focus();
                 }}
               >
@@ -766,23 +836,6 @@ export function Counter({
           </div>
         )}
       </section>
-
-      {frequent.length > 0 && (
-        <section className="frequent" aria-labelledby="frequent-title">
-          <h2 id="frequent-title">{t.frequentTitle}</h2>
-          <ul className="chips">
-            {frequent.map((item) => (
-              <li key={item.name_en}>
-                {/* The chip shows the name in the interface language but always records name_en. */}
-                <button type="button" className="chip" disabled={busy} onClick={() => void record(item.name_en, "repeat")}>
-                  <bdi>{mainName(item)}</bdi>
-                  <span className="chip-count num">{item.asks}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
 
       <section className="shift" aria-labelledby="shift-title">
         <h2 id="shift-title">{t.shiftTitle}</h2>
@@ -832,6 +885,16 @@ export function Counter({
         </Link>
       )}
     </div>
+  );
+}
+
+/** A microphone, drawn in the text colour. */
+function MicIcon() {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+      <rect x="7" y="2.5" width="6" height="10" rx="3" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
   );
 }
 

@@ -1,6 +1,6 @@
 /* Counter: one centred column, thumb-first. Targets are 48px or more on a phone. */
 .counter-page { min-height: 100svh; padding: 20px 16px 48px; }
-.counter-column { max-width: 560px; margin: 0 auto; display: grid; gap: 20px; }
+.counter-column { max-width: 560px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .counter-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .counter-shop { font-weight: 500; }
 /* The language switch: a slim row under the header, on the end edge (right in English, left in Arabic). */
@@ -8,19 +8,53 @@
 .counter-title { font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -0.02em; margin-top: 8px; }
 .counter-lead { font-size: 16px; line-height: 24px; color: var(--muted); }
 
-.counter-form { display: grid; gap: 10px; }
-.said-row { display: flex; gap: 8px; }
-.said-input { height: 56px; font-size: 18px; border-radius: 8px; flex: 1; min-width: 0; }
-.mic-button { height: 56px; min-width: 96px; border-radius: 8px; }
-.mic-button.is-listening { background: var(--hue-pale); border-color: var(--hue); color: #123f80; }
-.lang-row { display: flex; align-items: center; gap: 10px; }
-.lang-select { width: auto; min-width: 140px; max-width: 100%; height: 44px; cursor: pointer; }
+.counter-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.said-label { font-size: 15px; font-weight: 600; }
+/* One bar: the words, the mic inside it, and Record at the end. */
+.said-bar {
+  display: flex; align-items: center; gap: 6px; min-height: 60px; padding: 6px; padding-inline-start: 14px;
+  border: 1px solid var(--control); border-radius: 12px; background: var(--surface);
+}
+.said-bar:focus-within { border-color: var(--hue); box-shadow: 0 0 0 1px var(--hue); }
+.said-bar.is-listening { border-color: var(--hue); background: var(--hue-pale); }
+.said-input { flex: 1; min-width: 0; width: 0; height: 46px; border: 0; background: none; font-size: 18px; padding: 0; }
+.said-input:focus-visible { outline: none; }
+.said-input::placeholder { color: var(--faint); }
+.mic-button {
+  flex: none; display: inline-grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
+  border: 1px solid var(--control); background: var(--surface); color: var(--text); cursor: pointer; touch-action: manipulation;
+  transition: background var(--t-hover), transform var(--t-press) var(--ease-out);
+}
+.mic-button:hover { background: var(--raised); }
+.mic-button:active { transform: scale(0.95); }
+.mic-button.is-listening { background: var(--hue); border-color: var(--hue); color: #fff; }
+.record-button {
+  flex: none; height: 46px; padding: 0 18px; border-radius: 9px; border: 0; background: var(--primary); color: var(--primary-ink);
+  font-size: 16px; font-weight: 600; cursor: pointer; touch-action: manipulation;
+  transition: background var(--t-hover), transform var(--t-press) var(--ease-out);
+}
+.record-button:hover { background: #2b2b2b; }
+.record-button:active { transform: scale(0.97); }
+.record-button:disabled { background: #5a5a5a; cursor: default; }
+.lang-row { display: flex; align-items: center; gap: 8px; }
+.lang-select {
+  height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface);
+  font-size: 13px; cursor: pointer; max-width: 100%;
+}
 .hint { color: var(--muted); font-size: 13px; }
-.record-button { width: 100%; }
 
 
-.result { padding: 16px; background: var(--hue-pale); border: 1px solid var(--hue); border-radius: 8px; display: grid; gap: 6px; animation: arrive var(--t-ui) var(--ease-out); }
-.result-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+/* The result: a toast that slides up from the bottom edge, readable from arm's length. */
+.result {
+  position: fixed; inset-inline: 12px; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 30; margin-inline: auto; max-width: 536px;
+  padding: 14px 16px; background: var(--hue-pale); border: 1px solid var(--hue); border-radius: 12px; display: grid; gap: 4px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.18); animation: toast-up var(--t-ui) var(--ease-out);
+}
+.result-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.result-count { font-size: 15px; }
+.result-how { color: var(--muted); font-size: 13px; line-height: 18px; }
+.result-alt { color: var(--muted); font-weight: 400; }
+@keyframes toast-up { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 .result-dismiss { min-height: 36px; padding: 6px 12px; font-size: 13px; font-weight: 500; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; touch-action: manipulation; transition: background var(--t-hover), transform var(--t-press) var(--ease-out); }
 .result-dismiss:hover { background: var(--raised); }
 .result-dismiss:active { transform: scale(0.97); }
@@ -29,6 +63,16 @@
 @keyframes arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 .frequent h2, .shift h2 { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+/* Chips first: two columns of big targets, one tap records. */
+.chip-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.chip-big { width: 100%; min-height: 56px; justify-content: space-between; padding: 8px 14px; border-radius: 12px; font-size: 15px; font-weight: 500; text-align: start; }
+.chip-name { min-width: 0; overflow-wrap: anywhere; line-height: 19px; }
+.chip-big .chip-count { flex: none; min-width: 26px; padding: 2px 7px; border-radius: 999px; background: var(--raised); text-align: center; font-weight: 600; }
+.chip-count.is-bumped { background: var(--hue-pale); color: #123f80; animation: pulse 360ms var(--ease-out); }
+@keyframes pulse { 0% { transform: scale(1); } 40% { transform: scale(1.25); } 100% { transform: scale(1); } }
+/* Sample café: the three-step guide and one line under it. */
+.demo-intro { display: grid; gap: 8px; }
+.demo-line { color: var(--muted); font-size: 14px; line-height: 20px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border: 1px solid var(--control); border-radius: 999px; background: var(--surface); cursor: pointer; transition: background var(--t-hover), transform var(--t-press) var(--ease-out); touch-action: manipulation; }
 .chip:hover { background: var(--raised); }
@@ -38,6 +82,8 @@
 .shift-list li { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .shift-list li:last-child { border-bottom: 0; }
 .owner-link { width: 100%; }
+/* Room under the last row, so the toast never hides it for good. */
+.shift { padding-bottom: 24px; }
 
 
 /* Offline: the page stays usable; requests wait on this phone until the connection is back. */
