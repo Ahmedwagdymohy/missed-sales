@@ -8,14 +8,20 @@ import { useLang } from "@/components/i18n/useLang";
 /** A callback as the owner's week shows it: `mine` marks the visitor's own in the sample café. */
 export type ShownCallback = Callback & { mine?: boolean };
 
-const CUSTOMERS: Forms = {
-  en: { one: "{n} customer", other: "{n} customers" },
-  ar: { one: "زبون واحد", two: "زبونان", few: "{n} زبائن", many: "{n} زبونًا", other: "{n} زبون" },
+const ASKED_TO_HEAR: Forms = {
+  en: { one: "{n} customer asked to hear when it's in", other: "{n} customers asked to hear when it's in" },
+  ar: {
+    one: "زبون واحد طلب أن نخبره عند توفّره",
+    two: "زبونان طلبا أن نخبرهما عند توفّره",
+    few: "{n} زبائن طلبوا أن نخبرهم عند توفّره",
+    many: "{n} زبونًا طلبوا أن نخبرهم عند توفّره",
+    other: "{n} زبون طلبوا أن نخبرهم عند توفّره",
+  },
 };
 
 const STRINGS = {
   en: {
-    asked: (n: number) => `${countOf("en", n, CUSTOMERS)} asked to hear when it's in`,
+    asked: (n: number) => countOf("en", n, ASKED_TO_HEAR),
     cameBackOf: (back: number, told: number) => `${back} of ${told} came back`,
     tell: "Message on WhatsApp",
     tellAria: (phone: string) => `Message ${phone} on WhatsApp`,
@@ -31,7 +37,7 @@ const STRINGS = {
     failed: "Couldn't save that. Check you're signed in, then try again.",
   },
   ar: {
-    asked: (n: number) => `${countOf("ar", n, CUSTOMERS)} طلب أن نخبره عند توفّره`,
+    asked: (n: number) => countOf("ar", n, ASKED_TO_HEAR),
     cameBackOf: (back: number, told: number) => `عاد ${back} من ${told}`,
     tell: "راسله على واتساب",
     tellAria: (phone: string) => `راسل ${phone} على واتساب`,

@@ -3,16 +3,23 @@ import { money, plural } from "./format.ts";
 import { countOf, isolate, type Forms, type Lang } from "./i18n.ts";
 import type { WeekReport } from "./report.ts";
 
+/** `nameAr`, when the item has an Arabic name, is used by the Arabic sentences only; the server never sees it. */
 export type BriefingFacts = {
   currency: string;
   asks: number;
   lost: number;
   unpriced: number;
-  stock: { name: string; asks: number; lost: number } | null;
+  stock: { name: string; nameAr?: string; asks: number; lost: number } | null;
   /** From the report's Rising list, else its New list: asks this week, asks in the `weeks` earlier weeks (0 when new). */
-  rising: { name: string; asks: number; asksBefore: number; weeks: number } | null;
-  quiet: { name: string; asksBefore: number } | null;
+  rising: { name: string; nameAr?: string; asks: number; asksBefore: number; weeks: number } | null;
+  quiet: { name: string; nameAr?: string; asksBefore: number } | null;
 };
+
+/** The Arabic name, cleaned, as an optional field: absent when the item has none. */
+function arabicName(item: { name_ar: string | null }): { nameAr?: string } {
+  const name = item.name_ar ? cleanName(item.name_ar) : "";
+  return name ? { nameAr: name } : {};
+}
 
 export type Briefing = { stock: string; rising: string; quiet: string; source: "template" | "ai" };
 
@@ -36,20 +43,20 @@ function count(value: number): string {
 
 export function briefingFacts(report: WeekReport, currency: string): BriefingFacts {
   const top = report.stockFirst[0];
-  const stock = top ? { name: cleanName(top.item.name_en), asks: top.asks, lost: top.lost ?? 0 } : null;
+  const stock = top ? { name: cleanName(top.item.name_en), ...arabicName(top.item), asks: top.asks, lost: top.lost ?? 0 } : null;
 
   // Rising: the report's Rising list (biggest multiple first), else its New list (most asks first); the same badges
   // the stock list shows. The item to order first already has its own line, so it is named only if nothing else is.
   const pick = (list: WeekReport["rising"]) => list.find((line) => line !== top) ?? list[0];
   const climber = pick(report.rising) ?? pick(report.newItems);
   const rising: BriefingFacts["rising"] = climber
-    ? { name: cleanName(climber.item.name_en), asks: climber.asks, asksBefore: climber.asksEarlier, weeks: climber.weeksCompared }
+    ? { name: cleanName(climber.item.name_en), ...arabicName(climber.item), asks: climber.asks, asksBefore: climber.asksEarlier, weeks: climber.weeksCompared }
     : null;
   // Quiet: most asks last week, then earliest in report.lines.
   let quiet: BriefingFacts["quiet"] = null;
   for (const line of report.lines) {
     if (line.asks === 0 && line.asksBefore >= 2 && (!quiet || line.asksBefore > quiet.asksBefore)) {
-      quiet = { name: cleanName(line.item.name_en), asksBefore: line.asksBefore };
+      quiet = { name: cleanName(line.item.name_en), ...arabicName(line.item), asksBefore: line.asksBefore };
     }
   }
 
@@ -65,12 +72,17 @@ const REQUESTS_GEN_AR: Forms = {
   ar: { zero: "صفر طلبات", one: "طلب واحد", two: "طلبين", few: "{n} طلبات", many: "{n} طلبًا", other: "{n} طلب" },
 };
 
+/** The name an Arabic sentence uses: the Arabic one when there is one, else the English one kept in its own direction. */
+function nameInArabic(fact: { name: string; nameAr?: string }): string {
+  return fact.nameAr ?? isolate(fact.name);
+}
+
 function templateBriefingAr(facts: BriefingFacts): Briefing {
   const { stock: top, rising: up, quiet: still } = facts;
 
   let stock: string;
   if (top) {
-    const head = `اطلب ${top.name} أولًا: ${countOf("ar", top.asks, REQUESTS_AR)} من إجمالي ${countOf("ar", facts.asks, REQUESTS_GEN_AR)} هذا الأسبوع`;
+    const head = `اطلب ${nameInArabic(top)} أولًا: ${countOf("ar", top.asks, REQUESTS_AR)} من إجمالي ${countOf("ar", facts.asks, REQUESTS_GEN_AR)} هذا الأسبوع`;
     stock = top.lost > 0 ? `${head}، بخسارة تقارب ${isolate(`${facts.currency} ${money(top.lost)}`)}.` : `${head}.`;
   } else if (facts.unpriced > 0) {
     stock = `${countOf("ar", facts.unpriced, REQUESTS_AR)} هذا الأسبوع بلا سعر بعد. أضف الأسعار لمعرفة ما يجب طلبه أولًا.`;
@@ -78,15 +90,16 @@ function templateBriefingAr(facts: BriefingFacts): Briefing {
     stock = "لم يُردّ أي زبون هذا الأسبوع، لذا لا يوجد ما يلزم طلبه بعد.";
   }
 
-  const before = (weeks: number) => (weeks === 1 ? "الأسبوع السابق" : `الأسابيع الـ ${count(weeks)} السابقة`);
+  // The dual for two weeks, as the stock list says it.
+  const before = (weeks: number) => (weeks === 1 ? "الأسبوع السابق" : weeks === 2 ? "الأسبوعين السابقين" : `الأسابيع الـ${count(weeks)} السابقة`);
   const rising = !up
     ? "لا يوجد صنف يرتفع طلبه بسرعة هذا الأسبوع."
     : up.asksBefore === 0
-      ? `${up.name} صنف جديد: ${countOf("ar", up.asks, REQUESTS_AR)} هذا الأسبوع، ولم يُطلب في ${before(up.weeks)}.`
-      : `${up.name} في ازدياد: ${countOf("ar", up.asks, REQUESTS_AR)} هذا الأسبوع، مقابل ${count(up.asksBefore)} في ${before(up.weeks)}.`;
+      ? `${nameInArabic(up)} صنف جديد: ${countOf("ar", up.asks, REQUESTS_AR)} هذا الأسبوع، ولم يُطلب في ${before(up.weeks)}.`
+      : `${nameInArabic(up)} في ازدياد: ${countOf("ar", up.asks, REQUESTS_AR)} هذا الأسبوع، مقابل ${count(up.asksBefore)} في ${before(up.weeks)}.`;
 
   const quiet = still
-    ? `لم يُردّ أحد على ${still.name} هذا الأسبوع، بعد ${countOf("ar", still.asksBefore, REQUESTS_GEN_AR)} في الأسبوع الماضي. إن كنت قد وفّرته، فقد نجح الأمر.`
+    ? `لم يُردّ أحد طلب ${nameInArabic(still)} هذا الأسبوع، بعد ${countOf("ar", still.asksBefore, REQUESTS_GEN_AR)} في الأسبوع الماضي. إن كنت قد وفّرته، فقد نجح الأمر.`
     : "لم يتراجع الطلب هذا الأسبوع على أي صنف كثر طلبه الأسبوع الماضي.";
 
   return { stock, rising, quiet, source: "template" };

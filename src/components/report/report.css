@@ -305,3 +305,36 @@
   .whatsapp-button { min-height: 44px; width: 100%; }
   .callback-actions-row { width: 100%; }
 }
+
+/* Report v2 on a phone: the money first, one primary action, collapsed stock lines. Desktop is unchanged. */
+.phone-only { display: none; }
+.num-col-detail { display: grid; justify-items: end; }
+.row-toggle { display: none; }
+.kpi-range { color: var(--muted); font-size: 13px; line-height: 18px; }
+.week-hero { gap: 6px; margin-block-end: var(--gap); }
+.hero-figure { font-size: 44px; line-height: 50px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.hero-figure .unit-before { font-size: 18px; color: #3d63a0; }
+.hero-range { font-size: 14px; line-height: 20px; color: var(--muted); }
+.hero-finding { font-size: 16px; line-height: 24px; margin-block-start: 4px; }
+.hero-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-block-start: 10px; }
+.hero-actions .button { min-height: 48px; width: 100%; }
+.more-menu { position: relative; }
+.more-menu > summary { list-style: none; }
+.more-menu > summary::-webkit-details-marker { display: none; }
+.more-list { position: absolute; inset-inline-end: 0; top: calc(100% + 6px); z-index: 10; display: grid; gap: 6px; min-width: 220px; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 12px 32px rgb(0 0 0 / 0.14); }
+.more-list .button { justify-content: flex-start; min-height: 44px; }
+.briefing-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-block-start: 10px; }
+.briefing-foot .briefing-source { margin-block-start: 0; }
+.reminder-note { flex-basis: 100%; font-size: 13px; color: var(--muted); }
+.back-alert { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 14px; border-radius: 8px; background: var(--pill-warning-bg); color: var(--pill-warning-ink); border: 1px solid #fde68a; }
+.back-alert p { font-weight: 500; overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .phone-only { display: grid; }
+  .desktop-only, .title-row .finding, .title-actions, .kpi-lead { display: none; }
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .kpi:nth-child(2) { border-inline-start: 0; }
+  .row-toggle { display: inline-flex; align-items: center; min-height: 40px; margin-block-start: 6px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .stock-row:not(.is-open) .row-detail { display: none; }
+  .stock-row:not(.is-open) .share-bar { margin-block-start: 8px; }
+  .back-alert .button { width: 100%; min-height: 44px; }
+}

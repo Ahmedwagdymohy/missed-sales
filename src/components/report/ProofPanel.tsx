@@ -1,5 +1,5 @@
 "use client";
-import type { StockProof } from "@/lib/proof";
+import type { BackInDemand, StockProof } from "@/lib/proof";
 import type { ReportItem } from "@/lib/report";
 import { dateIn } from "@/lib/i18n";
 import { useLang } from "@/components/i18n/useLang";
@@ -13,6 +13,8 @@ export type ProofEntry = {
   at: string;
   /** Null when the before-and-after figures couldn't load. */
   proof: StockProof | null;
+  /** Customers asking for it again since stocking: maybe out of stock again. */
+  back?: BackInDemand | null;
 };
 
 type Props = {
@@ -25,15 +27,18 @@ type Props = {
   callbacks?: ReadonlyMap<string, ShownCallback[]>;
   /** What the callback lists need besides their rows. */
   callbackActions?: Omit<React.ComponentProps<typeof CallbackList>, "item" | "callbacks">;
+  /** "Reorder": opens the supplier list with this item on it. */
+  onReorder?: (itemId: string) => void;
 };
 
 const STATUS_ORDER: Record<StockProof["status"], number> = { working: 0, "still-asked": 1, "no-baseline": 2, measuring: 3 };
 
 function rank(entry: ProofEntry): number {
+  if (entry.back) return -1;
   return entry.proof ? STATUS_ORDER[entry.proof.status] : 4;
 }
 
-/** Working first, then the biggest drop; items still being measured and items without figures last. */
+/** Asked for again first (it may need reordering), then working and the biggest drop; measuring and no figures last. */
 function sortEntries(entries: ProofEntry[]): ProofEntry[] {
   return [...entries].sort((a, b) => {
     const byStatus = rank(a) - rank(b);
@@ -46,7 +51,7 @@ function sortEntries(entries: ProofEntry[]): ProofEntry[] {
 }
 
 /** "Since you stocked": measured before-and-after for every stocked item. Evidence, not a projection. */
-export function ProofPanel({ entries, truncated, onUnstock, callbacks, callbackActions }: Props) {
+export function ProofPanel({ entries, truncated, onUnstock, callbacks, callbackActions, onReorder }: Props) {
   const { lang } = useLang();
   const t = STRINGS[lang].proof;
   if (entries.length === 0) return null;
@@ -103,6 +108,16 @@ export function ProofPanel({ entries, truncated, onUnstock, callbacks, callbackA
                   </button>
                 )}
               </div>
+              {entry.back && (
+                <div className="back-alert" role="status">
+                  <p>{t.back(lang === "ar" ? name : name.toLowerCase(), entry.back.asks, dateIn(lang, entry.back.since, { weekday: "short", day: "numeric", month: "short" }))}</p>
+                  {onReorder && (
+                    <button type="button" className="button button-primary" aria-label={t.reorderAria(name)} onClick={() => onReorder(entry.item.id)}>
+                      {t.reorder}
+                    </button>
+                  )}
+                </div>
+              )}
               {callbackActions && (callbacks?.get(entry.item.id)?.length ?? 0) > 0 && (
                 <CallbackList item={entry.item} callbacks={callbacks?.get(entry.item.id) ?? []} {...callbackActions} />
               )}

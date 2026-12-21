@@ -45,6 +45,8 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
   const t = STRINGS[lang];
   const [showAll, setShowAll] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  /** Rows opened on a phone, where lines start collapsed; null means only the first is open. Desktop shows all. */
+  const [openRows, setOpenRows] = useState<ReadonlySet<string> | null>(null);
   const top = Math.max(1, ...lines.map((line) => line.lost ?? 0));
   const current = lines.filter((line) => line.asks > 0);
   const gone = lines.length - current.length;
@@ -68,8 +70,16 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
         {(showAll ? current : current.slice(0, ROWS)).map((line, index) => {
           const info = stocked?.get(line.item.id);
           const isStocked = info !== undefined;
+          const rowOpen = openRows ? openRows.has(line.item.id) : index === 0;
+          const toggleRow = () =>
+            setOpenRows((prev) => {
+              const next = new Set(prev ?? (current[0] ? [current[0].item.id] : []));
+              if (next.has(line.item.id)) next.delete(line.item.id);
+              else next.add(line.item.id);
+              return next;
+            });
           return (
-          <li key={line.item.id} className={`stock-row${isStocked ? " is-stocked" : ""}`}>
+          <li key={line.item.id} className={`stock-row${isStocked ? " is-stocked" : ""}${rowOpen ? " is-open" : ""}`}>
             <div className="stock-name">
               <span className="rank num">{index + 1}</span>
               <div>
@@ -102,7 +112,7 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                     <ProofChip info={info} lang={lang} />
                   </p>
                 )}
-                <p className="said-as" aria-label={t.saidAria}>
+                <p className="said-as row-detail" aria-label={t.saidAria}>
                   {line.saidAs.slice(0, 4).map((said) => (
                     <span key={said} className="said">
                       {lang === "ar" ? "«" : "“"}<bdi>{said}</bdi>{lang === "ar" ? "»" : "”"}
@@ -127,7 +137,7 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                   )}
                 </p>
                 {openId === line.item.id && line.heard.length > 0 && (
-                  <ul id={`heard-${line.item.id}`} className="heard-list" aria-label={t.howTitle}>
+                  <ul id={`heard-${line.item.id}`} className="heard-list row-detail" aria-label={t.howTitle}>
                     {line.heard.map((word) => (
                       <li key={word.said}>
                         <bdi className="heard-said">{word.said}</bdi>
@@ -143,7 +153,7 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                 {(() => {
                   const projected = margin !== undefined ? monthlyProjection(line.asks, line.item.price, margin) : line.monthlyIfStocked;
                   return projected !== null ? (
-                    <p className="sub projection num">
+                    <p className="sub projection num row-detail">
                       {t.monthly(currency, money(Math.round(projected)))}
                     </p>
                   ) : null;
@@ -151,6 +161,9 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                 {line.lost !== null && (
                   <span className="share-bar" style={{ width: `${Math.max(2, (line.lost / top) * 100)}%` }} aria-hidden="true" />
                 )}
+                <button type="button" className="row-toggle" aria-expanded={rowOpen} onClick={toggleRow}>
+                  {rowOpen ? t.rowClose : t.rowOpen}
+                </button>
               </div>
             </div>
             <div className="num-col">
@@ -165,11 +178,13 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                   <span className="unit-before">{currency}</span> {money(line.lost)}
                 </span>
               )}
-              <PriceCell line={line} currency={currency} canEdit={canEdit} onPrice={onPrice} />
+              <div className="row-detail num-col-detail">
+                <PriceCell line={line} currency={currency} canEdit={canEdit} onPrice={onPrice} />
+              </div>
               {onToggleStocked && (
                 <button
                   type="button"
-                  className={`stock-toggle${isStocked ? " is-stocked" : ""}`}
+                  className={`stock-toggle row-detail${isStocked ? " is-stocked" : ""}`}
                   aria-pressed={isStocked}
                   onClick={() => onToggleStocked(line.item.id)}
                 >
@@ -177,7 +192,7 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                 </button>
               )}
               {onMerge && (
-                <button type="button" className="merge-button" onClick={() => onMerge(line.item.id)} aria-label={t.mergeAria(displayName(line.item, lang))}>
+                <button type="button" className="merge-button row-detail" onClick={() => onMerge(line.item.id)} aria-label={t.mergeAria(displayName(line.item, lang))}>
                   {t.merge}
                 </button>
               )}

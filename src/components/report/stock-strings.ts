@@ -56,6 +56,8 @@ const en = {
   stocked: "Stocked ✓",
   stockedOn: (date: string) => `Stocked ${date}`,
   waitingToHear: (n: number) => `${countOf("en", n, WAITING)} a message when it's in. Mark it stocked to send it.`,
+  rowOpen: "Details",
+  rowClose: "Hide details",
   chipMeasuring: "measuring",
   chipTitle: "Requests a week since stocking, against before stocking",
   // ShareWeekButton: the labels and status only; the picture itself stays English.
@@ -135,6 +137,8 @@ const ar: typeof en = {
   stocked: "تم التوفير ✓",
   stockedOn: (date: string) => `وُفّر في ${date}`,
   waitingToHear: (n: number) => `${countOf("ar", n, WAITING)} رسالة عند توفّره. حدّده كمُوفَّر لإرسالها.`,
+  rowOpen: "التفاصيل",
+  rowClose: "إخفاء التفاصيل",
   chipMeasuring: "قيد القياس",
   chipTitle: "الطلبات أسبوعيًا منذ التوفير، مقارنةً بما قبل التوفير",
   share: "شارك هذا الأسبوع",

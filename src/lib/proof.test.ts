@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { recoveredMonthly, stockProof } from "./proof.ts";
+import { backInDemand, recoveredMonthly, stockProof } from "./proof.ts";
 import { WEEKS_PER_MONTH } from "./report.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -134,4 +134,23 @@ test("recoveredMonthly: never negative when requests rose", () => {
   const p = stockProof(stockedAt, [...before(4, 28), ...after], at(14));
   assert.equal(p.status, "still-asked");
   assert.equal(recoveredMonthly(p, 100, 0.5), 0);
+});
+
+test("backInDemand: 3 or more requests in the last 7 days, all after stocking, at least 3 days on", () => {
+  const day = 24 * 60 * 60 * 1000;
+  const now = new Date(Date.UTC(2026, 11, 21, 12));
+  const ago = (days: number) => new Date(now.getTime() - days * day);
+  const stocked = ago(12);
+  // Stocked 12 days ago, quiet for a week, then three requests in the last four days.
+  const back = backInDemand(stocked, [ago(20), ago(15), ago(4), ago(2.5), ago(0.5)], now);
+  assert.equal(back?.asks, 3);
+  assert.equal(back?.since.getTime(), ago(4).getTime());
+  // Two is not enough.
+  assert.equal(backInDemand(stocked, [ago(4), ago(1)], now), null);
+  // Requests from before stocking never count, even inside the window.
+  assert.equal(backInDemand(ago(5), [ago(6), ago(6), ago(4), ago(1)], now), null);
+  // Stocked under 3 days ago: still measuring, never "back".
+  assert.equal(backInDemand(ago(2), [ago(1.5), ago(1), ago(0.5)], now), null);
+  // Requests older than the window don't count.
+  assert.equal(backInDemand(stocked, [ago(9), ago(8), ago(1)], now), null);
 });

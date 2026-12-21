@@ -271,3 +271,41 @@ test("number words, multipliers, percentages and non-ASCII digits are refused", 
   const pct = JSON.stringify({ stock: "{STOCK}: 5 requests, up 50%.", rising: "{RISING} is up to 4 from 1.", quiet: "{QUIET} went quiet after 3." });
   assert.equal(parseBriefing(pct, facts), undefined);
 });
+
+test("briefingFacts carries the Arabic name only when the item has one", () => {
+  const rice = { ...item("Rice", 297), name_ar: "أرز" };
+  const facts = factsFor([rice, item("Oats", 10)], [...asks("Rice", 5, 5), ...asks("Oats", 4, 1)]);
+  assert.equal(facts.stock?.nameAr, "أرز");
+  assert.equal(facts.rising && "nameAr" in facts.rising, false);
+  // The server's check drops it: the AI wording is English-only.
+  assert.equal(sanitizeFacts(facts)?.stock && "nameAr" in (sanitizeFacts(facts)?.stock ?? {}), false);
+});
+
+test("Arabic template: three sentences in Arabic, Arabic names where there are, Latin digits", () => {
+  const facts: BriefingFacts = {
+    ...FULL,
+    stock: { ...FULL.stock!, nameAr: "أرز 5 كيلو" },
+    rising: { ...FULL.rising!, nameAr: "حليب الشوفان" },
+  };
+  const brief = templateBriefing(facts, "ar");
+  assert.equal(brief.source, "template");
+  assert.equal(brief.stock, "اطلب أرز 5 كيلو أولًا: 5 طلبات من إجمالي 12 طلبًا هذا الأسبوع، بخسارة تقارب \u2066EGP 1,485\u2069.");
+  assert.equal(brief.rising, "حليب الشوفان في ازدياد: 4 طلبات هذا الأسبوع، مقابل 1 في الأسبوع السابق.");
+  // No Arabic name: the English one, kept in its own direction.
+  assert.match(brief.quiet, /^لم يُردّ أحد طلب \u2066Tahini\u2069 هذا الأسبوع، بعد 3 طلبات في الأسبوع الماضي\./);
+  for (const sentence of [brief.stock, brief.rising, brief.quiet]) {
+    assert.match(sentence, /[\u0600-\u06ff]/);
+    assert.doesNotMatch(sentence, /[\u0660-\u0669]/);
+  }
+});
+
+test("Arabic template: the empty and new-item branches", () => {
+  const empty = templateBriefing({ ...FULL, asks: 0, lost: 0, unpriced: 0, stock: null, rising: null, quiet: null }, "ar");
+  assert.equal(empty.stock, "لم يُردّ أي زبون هذا الأسبوع، لذا لا يوجد ما يلزم طلبه بعد.");
+  assert.equal(empty.rising, "لا يوجد صنف يرتفع طلبه بسرعة هذا الأسبوع.");
+  assert.equal(empty.quiet, "لم يتراجع الطلب هذا الأسبوع على أي صنف كثر طلبه الأسبوع الماضي.");
+  const fresh = templateBriefing({ ...FULL, rising: { name: "Matcha", nameAr: "ماتشا", asks: 2, asksBefore: 0, weeks: 2 } }, "ar");
+  assert.equal(fresh.rising, "ماتشا صنف جديد: طلبان هذا الأسبوع، ولم يُطلب في الأسبوعين السابقين.");
+  const four = templateBriefing({ ...FULL, rising: { name: "Matcha", nameAr: "ماتشا", asks: 6, asksBefore: 2, weeks: 4 } }, "ar");
+  assert.equal(four.rising, "ماتشا في ازدياد: 6 طلبات هذا الأسبوع، مقابل 2 في الأسابيع الـ4 السابقة.");
+});

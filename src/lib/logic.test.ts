@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { keepArabicName, normalizeSaid } from "./normalize.ts";
 import { findFuzzy, findKnownWord, similarity, withKnownWord, type MatchableItem } from "./match.ts";
-import { buildWeekReport, matchedByLabel, matchedOf, reportToCsv, supplierMessage, type ReportAsk, type ReportItem } from "./report.ts";
+import { buildWeekReport, matchedByLabel, matchedOf, profitRange, reportToCsv, roughly, supplierMessage, type ReportAsk, type ReportItem } from "./report.ts";
 
 test("normalizeSaid folds case, punctuation and Arabic letter forms", () => {
   assert.equal(normalizeSaid("  Oatly!! "), "oatly");
@@ -173,4 +173,20 @@ test("reportToCsv includes UTF-8 BOM, localized headers, and escapes formula inj
   assert.ok(injCsv.includes("'@SUM(1)"));
   assert.ok(injCsv.includes("'\tfoo"));
   assert.ok(injCsv.includes("\"'\rbar\""));
+});
+
+test("roughly rounds an estimate to 10, 50 or 100 by size", () => {
+  assert.equal(roughly(0), 0);
+  assert.equal(roughly(87), 90);
+  assert.equal(roughly(994), 990);
+  assert.equal(roughly(1712.5), 1700);
+  assert.equal(roughly(3425), 3450);
+  assert.equal(roughly(12_345), 12_300);
+  assert.equal(roughly(Number.NaN), 0);
+});
+
+test("profitRange spans the margin options below 100%, rounded", () => {
+  assert.deepEqual(profitRange(6850, [0.25, 0.35, 0.5, 1]), { low: 1700, high: 3450, lowMargin: 0.25, highMargin: 0.5 });
+  assert.equal(profitRange(0, [0.25, 0.5]), null);
+  assert.equal(profitRange(500, [0.35, 1]), null);
 });

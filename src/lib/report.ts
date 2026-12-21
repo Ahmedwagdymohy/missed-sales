@@ -378,3 +378,28 @@ export function reportToCsv(lines: ItemLine[], currency: CurrencyCode, lang: Lan
   );
   return "\uFEFF" + [header, ...rows].join("\r\n");
 }
+
+/**
+ * A figure rounded to what an estimate deserves: to 10 under 1,000, to 50 under 10,000, else to 100.
+ * "About EGP 1,700", not "EGP 1,712.50".
+ */
+export function roughly(amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
+  const step = Math.abs(amount) < 1000 ? 10 : Math.abs(amount) < 10_000 ? 50 : 100;
+  return Math.round(amount / step) * step;
+}
+
+export type ProfitRange = { low: number; high: number; lowMargin: number; highMargin: number };
+
+/**
+ * The week's lost sales as lost profit, low to high, across the margin options on screen (100%, which is
+ * revenue, is left out). Rounded with roughly(): a range, not false precision. Null with nothing lost, or
+ * fewer than two margins to span.
+ */
+export function profitRange(lost: number, margins: readonly number[]): ProfitRange | null {
+  const shares = margins.filter((margin) => Number.isFinite(margin) && margin > 0 && margin < 1);
+  if (!(lost > 0) || shares.length < 2) return null;
+  const lowMargin = Math.min(...shares);
+  const highMargin = Math.max(...shares);
+  return { low: roughly(lost * lowMargin), high: roughly(lost * highMargin), lowMargin, highMargin };
+}

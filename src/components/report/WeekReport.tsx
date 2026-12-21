@@ -1,8 +1,9 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { backend, visitorTag } from "@/lib/backend";
-import { buildWeekReport, monthlyProjection, reportToCsv, type ItemLine, type ReportAsk, type ReportItem } from "@/lib/report";
-import { recoveredMonthly, stockProof } from "@/lib/proof";
+import { buildWeekReport, monthlyProjection, profitRange, reportToCsv, type ItemLine, type ReportAsk, type ReportItem } from "@/lib/report";
+import { backInDemand, recoveredMonthly, stockProof } from "@/lib/proof";
+import { sundayReminderIcs } from "@/lib/reminder";
 import { mergeLines, mergeTargets, type Merge } from "@/lib/merge";
 import { can, type ShopRole } from "@/lib/team";
 import { money } from "@/lib/format";
@@ -105,6 +106,10 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState(false);
   const [supplierOpen, setSupplierOpen] = useState(false);
+  /** "Reorder" on a stocked item asked for again: the supplier list opens with it first. */
+  const [reorderId, setReorderId] = useState<string | null>(null);
+  const [reminderNote, setReminderNote] = useState<"saved" | "failed" | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [margin, setMargin] = useState<number>(0.35);
   /** Stocked marks not (yet) in the loaded rows: the demo's in-memory toggles, or a real toggle in flight. */
   const [stockOverrides, setStockOverrides] = useState<ReadonlyMap<string, string | null>>(() => new Map());
@@ -248,7 +253,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
         .filter((row) => row.item_id === item.id && (!shop.isDemo || row.matched_by === "seed"))
         .map((row) => new Date(row.created_at));
       const now = new Date(Math.max(data.at.getTime(), stockedAt.getTime()));
-      entries.push({ item, at, proof: stockProof(stockedAt, times, now) });
+      entries.push({ item, at, proof: stockProof(stockedAt, times, now), back: backInDemand(stockedAt, times, now) });
     }
     return entries;
   }, [data, merged, effectiveItems, shop.isDemo]);
@@ -439,21 +444,34 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
 
   const closeToast = useCallback(() => setToast(null), []);
 
+  // "Café Nour" gives "cafe-nour": accents dropped before anything else is replaced.
+  const slug = shop.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/gi, "-").replace(/^-|-$/g, "") || "report";
+
   function exportCsv() {
     if (!report || report.lines.length === 0) return;
     const csv = reportToCsv(report.lines, shop.currency, lang);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    const slug = shop.name.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/gi, "-").replace(/^-|-$/g, "") || "report";
     const date = data?.at.toISOString().slice(0, 10) ?? "week";
-    anchor.href = url;
-    anchor.download = `${slug}-missed-sales-${date}.csv`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    downloadFile(new Blob([csv], { type: "text/csv;charset=utf-8;" }), `${slug}-missed-sales-${date}.csv`);
   }
+
+  /** "Remind me every Sunday": a calendar file; the phone's calendar does the reminding. */
+  function downloadReminder() {
+    try {
+      const url = `${window.location.origin}${shop.isDemo ? "/demo" : `/shops/${shop.id}`}`;
+      const ics = sundayReminderIcs({ shopId: shop.id, shopName: shop.name, url, title: t.reminder.title(shop.name), description: t.reminder.body, now: new Date() });
+      downloadFile(new Blob([ics], { type: "text/calendar;charset=utf-8" }), `${slug}-sunday-reminder.ics`);
+      setReminderNote("saved");
+    } catch {
+      setReminderNote("failed");
+    }
+  }
+
+  const range = report ? profitRange(report.lost, MARGIN_OPTIONS) : null;
+  const canSendSupplier = Boolean(report && openLines.some((line) => line.asks > 0));
+  const supplierLines = useMemo(() => {
+    const again = reorderId ? report?.lines.find((line) => line.item.id === reorderId) : undefined;
+    return again ? [again, ...openLines.filter((line) => line !== again)] : openLines;
+  }, [reorderId, report, openLines]);
 
   const counterHref = `/c/${shop.counterCode}`;
 
@@ -472,11 +490,51 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
           <button className="button" type="button" disabled={!report || report.lines.length === 0} onClick={exportCsv}>
             {t.exportCsv}
           </button>
-          <button className="button button-primary" type="button" disabled={!report || !openLines.some((line) => line.asks > 0)} onClick={() => setSupplierOpen(true)}>
+          <button className="button button-primary" type="button" disabled={!canSendSupplier} onClick={() => setSupplierOpen(true)}>
             {t.sendSupplier}
           </button>
         </div>
       </header>
+
+      {/* On a phone: the money first, one primary action, the rest under "More". Hidden on a desktop. */}
+      <section className="panel week-hero phone-only" aria-label={t.kpis.label}>
+        <p className="kpi-label">{t.hero.label}</p>
+        <p className="hero-figure money hue-figure" dir="ltr">
+          {report ? (
+            <>
+              <span className="unit-before">{shop.currency}</span> {money(report.lost)}
+            </>
+          ) : (
+            <span className="loading-bar" style={{ width: 160 }} />
+          )}
+        </p>
+        {report && (
+          <p className={`kpi-sub ${report.lost > report.lostBefore ? "is-bad" : report.lost < report.lostBefore ? "is-good" : ""}`}>
+            {t.change(report.lost, report.lostBefore, `${shop.currency} `).text}
+          </p>
+        )}
+        {range && <p className="hero-range">{t.range(shop.currency, range.low, range.high, range.lowMargin, range.highMargin)}</p>}
+        <p className="hero-finding">{shownReport ? <FindingSentence report={shownReport} currency={shop.currency} lang={lang} /> : error ? t.finding.failed : t.finding.loading}</p>
+        <div className="hero-actions">
+          <button className="button button-primary" type="button" disabled={!canSendSupplier} onClick={() => setSupplierOpen(true)}>
+            {t.sendSupplier}
+          </button>
+          <details className="more-menu" open={moreOpen} onToggle={(event) => setMoreOpen(event.currentTarget.open)}>
+            <summary className="button">{t.more}</summary>
+            {moreOpen && (
+              <div className="more-list">
+                <a className="button" href={counterHref}>
+                  {t.openCounter}
+                </a>
+                <ShareWeekButton report={report} shopName={shop.name} currency={shop.currency} />
+                <button className="button" type="button" disabled={!report || report.lines.length === 0} onClick={exportCsv}>
+                  {t.exportCsv}
+                </button>
+              </div>
+            )}
+          </details>
+        </div>
+      </section>
 
       {error && (
         <div className="panel report-error" role="alert">
@@ -501,7 +559,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
       )}
 
       <section className="kpis panel" aria-label={t.kpis.label}>
-        <Kpi label={t.kpis.lost} lead value={report ? <span className="money hue-figure" dir="ltr"><span className="unit-before">{shop.currency}</span> {money(report.lost)}</span> : null} sub={report ? t.change(report.lost, report.lostBefore, `${shop.currency} `) : null} badWhenUp />
+        <Kpi label={t.kpis.lost} lead value={report ? <span className="money hue-figure" dir="ltr"><span className="unit-before">{shop.currency}</span> {money(report.lost)}</span> : null} sub={report ? t.change(report.lost, report.lostBefore, `${shop.currency} `) : null} note={range ? t.kpiRange(shop.currency, range.low, range.high, range.lowMargin, range.highMargin) : null} badWhenUp />
         <Kpi label={t.kpis.asks} value={report ? <span className="num">{report.asks}</span> : null} sub={report ? t.change(report.asks, report.asksBefore) : null} badWhenUp />
         <Kpi label={t.kpis.items} value={report ? <span className="num">{report.lines.filter((line) => line.asks > 0).length}</span> : null} sub={report ? { text: report.unpricedAsks ? t.kpis.unpriced(report.unpricedAsks) : t.kpis.allPriced, sign: 0 } : null} />
         <div className="margin-bar">
@@ -556,7 +614,24 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
       </section>
 
       {shownReport ? (
-        shownReport.asks + shownReport.asksBefore > 0 && <Briefing report={shownReport} currency={shop.currency} />
+        shownReport.asks + shownReport.asksBefore > 0 && (
+          <Briefing
+            report={shownReport}
+            currency={shop.currency}
+            footer={
+              <>
+                <button type="button" className="button" onClick={downloadReminder}>
+                  {t.reminder.button}
+                </button>
+                {reminderNote && (
+                  <p className="reminder-note" role="status">
+                    {reminderNote === "saved" ? t.reminder.saved : t.reminder.failed}
+                  </p>
+                )}
+              </>
+            }
+          />
+        )
       ) : (
         <section className="panel briefing-loading" aria-label={t.briefing.title}>
           <LoadingRows rows={3} />
@@ -575,6 +650,10 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
             onTell: (callback) => markCallback(callback, null),
             onCameBack: (callback, on) => markCallback(callback, on),
             onRemove: removeCallback,
+          }}
+          onReorder={(itemId) => {
+            setReorderId(itemId);
+            setSupplierOpen(true);
           }}
         />
       )}
@@ -658,7 +737,15 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
       {toast && <MergeToast key={toast.id} text={toast.text} onUndo={toast.undo} onDone={closeToast} />}
 
       {supplierOpen && report && (
-        <SupplierDialog shopName={shop.name} lines={openLines} onClose={() => setSupplierOpen(false)} />
+        <SupplierDialog
+          key={reorderId ?? "open"}
+          shopName={shop.name}
+          lines={supplierLines}
+          onClose={() => {
+            setSupplierOpen(false);
+            setReorderId(null);
+          }}
+        />
       )}
     </>
   );
@@ -690,12 +777,15 @@ function Kpi({
   label,
   value,
   sub,
+  note,
   lead,
   badWhenUp,
 }: {
   label: string;
   value: React.ReactNode | null;
   sub: { text: string; sign: -1 | 0 | 1 } | null;
+  /** A second, quieter line under the change. */
+  note?: string | null;
   lead?: boolean;
   badWhenUp?: boolean;
 }) {
@@ -705,6 +795,7 @@ function Kpi({
       <p className="kpi-label">{label}</p>
       <p className="kpi-value">{value ?? <span className="loading-bar" style={{ width: 96 }} />}</p>
       <p className={`kpi-sub ${tone}`}>{sub ? sub.text : " "}</p>
+      {note && <p className="kpi-range">{note}</p>}
     </div>
   );
 }
@@ -721,6 +812,18 @@ function LoadingRows({ rows }: { rows: number }) {
       ))}
     </div>
   );
+}
+
+/** Saves a file the browser made, through a temporary link. */
+function downloadFile(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 function noSubscribe() {

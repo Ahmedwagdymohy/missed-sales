@@ -93,6 +93,20 @@ const en = {
   openCounter: "Open the counter",
   exportCsv: "Export CSV",
   sendSupplier: "Send supplier list",
+  more: "More",
+  hero: { label: "This week you turned away" },
+  /** The week's lost sales as profit, low to high, from the margin options. */
+  range: (currency: string, low: number, high: number, lowMargin: number, highMargin: number) =>
+    `About ${currency} ${money(low)}–${money(high)} of that is profit, at ${Math.round(lowMargin * 100)}–${Math.round(highMargin * 100)}% margin.`,
+  kpiRange: (currency: string, low: number, high: number, lowMargin: number, highMargin: number) =>
+    `Profit: ${currency} ${money(low)}–${money(high)} at ${Math.round(lowMargin * 100)}–${Math.round(highMargin * 100)}% margin`,
+  reminder: {
+    button: "Remind me every Sunday",
+    saved: "Saved a calendar file. Open it to add a reminder every Sunday at 9:00.",
+    failed: "Couldn't make the calendar file on this device.",
+    title: (shop: string) => `Check what ${shop} turned away`,
+    body: "Open the owner's week:",
+  },
   loadFailed: "Couldn't load this week's requests.",
   priceFailed: "Couldn't save the price. Check you're signed in, then try again.",
   showingFrom: (time: string) => `Showing figures from ${time}.`,
@@ -190,6 +204,10 @@ const en = {
     failed: "Couldn't load the before-and-after figures.",
     unstock: "Unmark",
     unstockAria: (name: string) => `Unmark ${name} as stocked`,
+    back: (name: string, asks: number, since: string) =>
+      `Customers are asking for ${name} again: ${plural(asks, "time")} since ${since}. Out of stock again?`,
+    reorder: "Reorder",
+    reorderAria: (name: string) => `Reorder ${name}: add it to the supplier list`,
     chip: { working: "Working", "still-asked": "Still asked", measuring: "Measuring", "no-baseline": "No baseline" },
   },
 };
@@ -208,6 +226,19 @@ const ar: typeof en = {
   openCounter: "افتح صفحة الكاشير",
   exportCsv: "تصدير CSV",
   sendSupplier: "أرسل القائمة للمورّد",
+  more: "المزيد",
+  hero: { label: "ما فاتك هذا الأسبوع" },
+  range: (currency: string, low: number, high: number, lowMargin: number, highMargin: number) =>
+    `منها نحو ${isolate(`${currency} ${money(low)}–${money(high)}`)} ربحًا، بهامش ${isolate(`${Math.round(lowMargin * 100)}–${Math.round(highMargin * 100)}%`)}.`,
+  kpiRange: (currency: string, low: number, high: number, lowMargin: number, highMargin: number) =>
+    `الربح: ${isolate(`${currency} ${money(low)}–${money(high)}`)} بهامش ${isolate(`${Math.round(lowMargin * 100)}–${Math.round(highMargin * 100)}%`)}`,
+  reminder: {
+    button: "ذكّرني كل يوم أحد",
+    saved: "حُفظ ملف تقويم. افتحه لإضافة تذكير كل يوم أحد الساعة 9:00.",
+    failed: "تعذّر إنشاء ملف التقويم على هذا الجهاز.",
+    title: (shop: string) => `راجع ما فات ${shop} هذا الأسبوع`,
+    body: "افتح تقرير المالك الأسبوعي:",
+  },
   loadFailed: "تعذّر تحميل طلبات هذا الأسبوع.",
   priceFailed: "تعذّر حفظ السعر. تأكّد من أنك مسجّل الدخول، ثم حاول مرة أخرى.",
   showingFrom: (time: string) => `الأرقام المعروضة من الساعة ${time}.`,
@@ -303,6 +334,10 @@ const ar: typeof en = {
     failed: "تعذّر تحميل أرقام ما قبل التوفير وبعده.",
     unstock: "إلغاء التوفير",
     unstockAria: (name: string) => `إلغاء تحديد ${name} كمُوفَّر`,
+    back: (name: string, asks: number, since: string) =>
+      `الزبائن يطلبون ${name} من جديد: ${countOf("ar", asks, TIMES)} منذ ${since}. هل نفد مرة أخرى؟`,
+    reorder: "اطلبه من جديد",
+    reorderAria: (name: string) => `اطلب ${name} من جديد: أضفه إلى قائمة المورّد`,
     chip: { working: "نجح التوفير", "still-asked": "لا يزال يُطلب", measuring: "قيد القياس", "no-baseline": "بلا مقارنة" },
   },
 };

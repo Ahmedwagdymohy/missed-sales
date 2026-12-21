@@ -9,11 +9,11 @@ type Key = "stock" | "rising" | "quiet";
 type Fetched = { key: string; names: string; briefing: BriefingText };
 type Facts = ReturnType<typeof briefingFacts>;
 
-/** The three rows, in order. Their labels come from STRINGS; the sentences stay English for now. */
+/** The three rows, in order. Their labels come from STRINGS; the sentences follow the interface language. */
 const ROWS: Key[] = ["stock", "rising", "quiet"];
 
 /** Three plain sentences about the week. The template shows at once; a checked AI wording may replace it. */
-export function Briefing({ report, currency }: { report: WeekReport; currency: string }) {
+export function Briefing({ report, currency, footer }: { report: WeekReport; currency: string; footer?: React.ReactNode }) {
   const facts = useMemo(() => briefingFacts(report, currency), [report, currency]);
   const key = useMemo(() => JSON.stringify(facts), [facts]);
   const { lang, dir } = useLang();
@@ -68,9 +68,10 @@ export function Briefing({ report, currency }: { report: WeekReport; currency: s
           </li>
         ))}
       </ol>
-      <p className="briefing-source">
-        {ai ? t.sourceAi : t.sourceTemplate}
-      </p>
+      <div className="briefing-foot">
+        <p className="briefing-source">{ai ? t.sourceAi : t.sourceTemplate}</p>
+        {footer}
+      </div>
     </section>
   );
 }

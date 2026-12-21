@@ -105,3 +105,41 @@ export function recoveredMonthly(proof: StockProof, price: number | null, margin
   if (proof.status === "measuring" || proof.status === "no-baseline" || proof.perWeekAfter === null) return 0;
   return monthlyProjection(Math.max(0, proof.perWeekBefore - proof.perWeekAfter), price, margin);
 }
+
+/** "Back" means at least this many requests in the last BACK_WINDOW_DAYS, all after stocking. */
+export const BACK_MIN_ASKS = 3;
+export const BACK_WINDOW_DAYS = 7;
+
+export type BackInDemand = {
+  /** Requests in the window, all since stocking. */
+  asks: number;
+  /** The first of them. */
+  since: Date;
+};
+
+/**
+ * A stocked item customers are asking for again, so it may be out of stock again: at least 3 requests in the last
+ * 7 days, every one of them after stocking, and stocked at least `minAfterDays` (3) ago, so the requests of the
+ * day it was stocked don't count. Null when it isn't back.
+ */
+export function backInDemand(
+  stockedAt: Date,
+  askTimes: readonly Date[],
+  now: Date,
+  opts: { minAfterDays?: number } = {},
+): BackInDemand | null {
+  const minAfterDays = opts.minAfterDays ?? 3;
+  const stocked = stockedAt.getTime();
+  const end = now.getTime();
+  if ((end - stocked) / DAY_MS < minAfterDays) return null;
+  const from = Math.max(stocked, end - BACK_WINDOW_DAYS * DAY_MS);
+  let asks = 0;
+  let first = Infinity;
+  for (const at of askTimes) {
+    const t = at.getTime();
+    if (!Number.isFinite(t) || t < from || t > end) continue;
+    asks += 1;
+    if (t < first) first = t;
+  }
+  return asks >= BACK_MIN_ASKS ? { asks, since: new Date(first) } : null;
+}
