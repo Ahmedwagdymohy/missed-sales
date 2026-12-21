@@ -13,4 +13,5 @@
 | [reference/existing-projects-2026-12-11.md](reference/existing-projects-2026-12-11.md) | Other entries as of 2026-12-11 |
 | [improvement-proposals.md](improvement-proposals.md) | 21 ranked proposals (UI, features, Bedrock) and the fix-before-judging list |
 | [build-report-first-three.md](build-report-first-three.md) | What F1, F2, F3 and U1 changed, gate results, screenshots, what to review |
+| [build-report-next-three.md](build-report-next-three.md) | What U4, U2, the restock callback and report v2 changed, gates, screenshots, what to review |
 | [build-plan-after-first-three.md](build-plan-after-first-three.md) | Response to the field scan, and what to build next, in order |
