@@ -282,3 +282,26 @@
 .merge-toast .button { flex: none; min-height: 36px; background: var(--surface); color: var(--text); }
 .merge-names { display: grid; gap: 1px; }
 .merge-alt { width: fit-content; font-size: 13px; }
+
+/* "Customers asked to hear": under a stocked item in "Since you stocked". */
+.callback-block { flex-basis: 100%; display: grid; gap: 8px; margin-block-start: 4px; padding: 12px 14px; border-radius: 8px; background: var(--raised); }
+.callback-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-weight: 500; }
+.callback-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.callback-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 8px 0; border-block-end: 1px solid var(--border); }
+.callback-row:last-child { border-block-end: 0; }
+.callback-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.callback-phone-text { font-weight: 500; }
+.callback-actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.whatsapp-button { min-height: 36px; background: #1f6f4a; border-color: #1f6f4a; color: #fff; }
+.whatsapp-button:hover { background: #185a3c; }
+.callback-back { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: 13px; cursor: pointer; }
+.callback-back input { width: 18px; height: 18px; accent-color: #1f6f4a; }
+.callback-remove { background: none; border: 0; padding: 4px 0; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.callback-preview { display: grid; gap: 4px; padding: 10px 12px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }
+.callback-preview-text { font-size: 14px; line-height: 21px; overflow-wrap: anywhere; }
+.callback-note { max-width: 72ch; }
+.waiting-note { margin-block-start: 4px; color: #123f80; }
+@media (max-width: 720px) {
+  .whatsapp-button { min-height: 44px; width: 100%; }
+  .callback-actions-row { width: 100%; }
+}

@@ -12,6 +12,7 @@ import { LangSwitch } from "@/components/i18n/LangSwitch";
 import { useLang } from "@/components/i18n/useLang";
 import { DemoPath } from "@/components/demo/DemoPath";
 import { markDemoStep } from "@/components/demo/useDemoPath";
+import { CallbackForm } from "./CallbackForm";
 import { useSpeech } from "./useSpeech";
 import { STRINGS } from "./strings";
 import "./counter.css";
@@ -275,6 +276,8 @@ export function Counter({
   const [counterRole, setCounterRole] = useState<CounterRole | null>(null);
   /** The pointer or focus is on the result: it stays until they leave it. */
   const [toastHeld, setToastHeld] = useState(false);
+  /** The result whose callback form is open: it stays until the form is done. */
+  const [callbackKey, setCallbackKey] = useState<string | null>(null);
   /** The same role, for send callbacks: claims wait for it, so requests flushed on load are tagged too. */
   const rolePromise = useRef<Promise<CounterRole | null> | null>(null);
   /** Undo pressed while the send was on its way: undone as soon as that send settles. */
@@ -597,7 +600,7 @@ export function Counter({
 
   // A recorded result leaves after a few seconds unless it is being used; a queued or failed one stays.
   const toastKey = result?.kind === "sent" ? result.row.key : null;
-  const toastBusy = toastKey !== null && undoNotes.has(toastKey);
+  const toastBusy = toastKey !== null && (undoNotes.has(toastKey) || callbackKey === toastKey);
   useEffect(() => {
     if (toastKey === null || toastHeld || toastBusy) return;
     const timer = window.setTimeout(() => {
@@ -790,6 +793,16 @@ export function Counter({
                   {sentAsked?.tail}
                 </p>
                 <p className="result-how">{groupingNote(result.row.matchedBy ?? "known", result.row.aiOn, lang)}</p>
+                {!resultUndone && (
+                  <CallbackForm
+                    key={result.row.key}
+                    code={code}
+                    askKey={result.row.key}
+                    item={result.row.item}
+                    isDemo={shop.isDemo}
+                    onBusy={(busy) => setCallbackKey(busy ? result.row.key : null)}
+                  />
+                )}
               </>
             )}
             {result.kind === "queued" &&

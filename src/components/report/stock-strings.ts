@@ -6,6 +6,11 @@ const ASKS: Forms = {
   ar: { zero: "لا طلبات", one: "طلب واحد", two: "طلبان", few: "{n} طلبات", many: "{n} طلبًا", other: "{n} طلب" },
 };
 
+const WAITING: Forms = {
+  en: { one: "{n} customer wants", other: "{n} customers want" },
+  ar: { one: "زبون واحد ينتظر", two: "زبونان ينتظران", few: "{n} زبائن ينتظرون", many: "{n} زبونًا ينتظرون", other: "{n} زبون ينتظرون" },
+};
+
 /** Strings for the stock list and the "Share this week" button (slice D). */
 const en = {
   empty: "Nothing turned away in the last 7 days. Requests appear here the moment the counter records them.",
@@ -50,6 +55,7 @@ const en = {
   markStocked: "Mark stocked",
   stocked: "Stocked ✓",
   stockedOn: (date: string) => `Stocked ${date}`,
+  waitingToHear: (n: number) => `${countOf("en", n, WAITING)} a message when it's in. Mark it stocked to send it.`,
   chipMeasuring: "measuring",
   chipTitle: "Requests a week since stocking, against before stocking",
   // ShareWeekButton: the labels and status only; the picture itself stays English.
@@ -128,6 +134,7 @@ const ar: typeof en = {
   markStocked: "تحديد كمُوفَّر",
   stocked: "تم التوفير ✓",
   stockedOn: (date: string) => `وُفّر في ${date}`,
+  waitingToHear: (n: number) => `${countOf("ar", n, WAITING)} رسالة عند توفّره. حدّده كمُوفَّر لإرسالها.`,
   chipMeasuring: "قيد القياس",
   chipTitle: "الطلبات أسبوعيًا منذ التوفير، مقارنةً بما قبل التوفير",
   share: "شارك هذا الأسبوع",

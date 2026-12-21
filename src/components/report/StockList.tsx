@@ -35,10 +35,12 @@ type Props = {
   onPrice: (itemId: string, price: number | null) => Promise<string | null>;
   /** Opens "Merge into…" for this item; absent where the viewer can't merge. */
   onMerge?: (itemId: string) => void;
+  /** Customers waiting for a message when an item is in, by item id (unstocked items only). */
+  waiting?: ReadonlyMap<string, number>;
 };
 
 /** Every item asked for this week, most money first, with the words customers actually used. */
-export function StockList({ lines, currency, canEdit, margin, stocked, onToggleStocked, onPrice, onMerge }: Props) {
+export function StockList({ lines, currency, canEdit, margin, stocked, onToggleStocked, onPrice, onMerge, waiting }: Props) {
   const { lang } = useLang();
   const t = STRINGS[lang];
   const [showAll, setShowAll] = useState(false);
@@ -91,6 +93,9 @@ export function StockList({ lines, currency, canEdit, margin, stocked, onToggleS
                   )}
                   <TrendBadge line={line} />
                 </p>
+                {!info && (waiting?.get(line.item.id) ?? 0) > 0 && (
+                  <p className="sub waiting-note">{t.waitingToHear(waiting?.get(line.item.id) ?? 0)}</p>
+                )}
                 {info && (
                   <p className="sub stocked-note">
                     <span>{t.stockedOn(dateIn(lang, new Date(info.at), { day: "numeric", month: "short" }))}</span>

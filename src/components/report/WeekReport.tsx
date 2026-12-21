@@ -16,6 +16,10 @@ import { StockList, type StockedInfo } from "./StockList";
 import { SupplierDialog } from "./SupplierDialog";
 import { MergeDialog } from "./MergeDialog";
 import { MergeToast } from "./MergeToast";
+import { type ShownCallback } from "./CallbackList";
+import { callbacksByItem, type Callback } from "@/lib/callback";
+import { isLang } from "@/lib/i18n";
+import { useDemoCallbacks, removeDemoCallback } from "@/components/demo/useDemoCallbacks";
 import { STRINGS, itemName } from "./strings";
 import { STRINGS as STOCK_STRINGS } from "./stock-strings";
 import "./report.css";
@@ -26,7 +30,29 @@ export type ReportShop = { id: string; name: string; area: string | null; curren
 type ProofAsk = { item_id: string; created_at: string; matched_by: string | null };
 type ProofLoad = { ok: true; ids: ReadonlySet<string>; rows: ProofAsk[]; truncated: boolean } | { ok: false };
 
-type Loaded = { items: ReportItem[]; asks: ReportAsk[]; proof: ProofLoad | null; at: Date };
+type Loaded = { items: ReportItem[]; asks: ReportAsk[]; proof: ProofLoad | null; callbacks: Callback[]; at: Date };
+
+/** A changed callback not (yet) in the loaded rows: the demo's in-memory ticks, or a real change in flight. */
+type CallbackChange = { told_at: string | null; came_back_at: string | null } | "removed";
+
+/** shop_callbacks rows, checked. Anything malformed is skipped; a failed read means no callbacks shown. */
+function readCallbacks(rows: unknown): Callback[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap((row): Callback[] => {
+    if (!row || typeof row !== "object") return [];
+    const r = row as Record<string, unknown>;
+    if (typeof r.id !== "string" || typeof r.item_id !== "string" || typeof r.phone !== "string" || typeof r.created_at !== "string") return [];
+    return [{
+      id: r.id,
+      item_id: r.item_id,
+      phone: r.phone,
+      lang: isLang(r.lang) ? r.lang : "en",
+      created_at: r.created_at,
+      told_at: typeof r.told_at === "string" ? r.told_at : null,
+      came_back_at: typeof r.came_back_at === "string" ? r.came_back_at : null,
+    }];
+  });
+}
 
 const POLL_MS = 10_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -88,6 +114,9 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
   const [demoMerges, setDemoMerges] = useState<readonly Merge[]>([]);
   const [mergingId, setMergingId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string; undo: () => Promise<boolean> } | null>(null);
+  const [callbackChanges, setCallbackChanges] = useState<ReadonlyMap<string, CallbackChange>>(() => new Map());
+  /** The sample café's callbacks this visitor added at the counter, with invented numbers, from this browser. */
+  const demoLocal = useDemoCallbacks();
   const me = useSyncExternalStore(noSubscribe, visitorTag, () => null);
   const canEdit = role === "demo" ? true : can(role, "editPrices");
   const canToggle = role === "demo" || can(role, "markStocked");
@@ -113,6 +142,14 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
       setError(true);
       return false;
     }
+    // Customers waiting to hear. Best effort: if it fails, the week still shows, without them.
+    let callbacks: Callback[] = [];
+    try {
+      const answer = await backend().rpc("shop_callbacks", { p_shop: shop.id });
+      if (!answer.error) callbacks = readCallbacks(answer.data);
+    } catch {
+      callbacks = [];
+    }
     const loadedItems = (items.data as ReportItem[]).map((item) => ({ ...item, price: item.price === null ? null : Number(item.price) }));
 
     let proof: ProofLoad | null = null;
@@ -136,7 +173,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
     }
 
     setError(false);
-    setData({ items: loadedItems, asks: asks.data as ReportAsk[], proof, at: new Date() });
+    setData({ items: loadedItems, asks: asks.data as ReportAsk[], proof, callbacks, at: new Date() });
     return true;
   }, [shop.id]);
 
@@ -221,6 +258,82 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
     for (const entry of proofEntries) map.set(entry.item.id, { at: entry.at, proof: entry.proof, hidePercent: truncated });
     return map;
   }, [proofEntries, truncated]);
+
+  /** Callbacks by item: the loaded ones, the visitor's own in the sample café, with changes and demo merges applied. */
+  const callbacks = useMemo(() => {
+    if (!data || !effectiveItems) return new Map<string, ShownCallback[]>();
+    const byName = new Map(effectiveItems.map((item) => [item.name_en.toLowerCase(), item.id]));
+    const local: ShownCallback[] = shop.isDemo
+      ? demoLocal.flatMap((entry) => {
+          const itemId = byName.get(entry.name_en.toLowerCase());
+          return itemId
+            ? [{ id: `local:${entry.key}`, item_id: itemId, phone: entry.phone, lang: entry.lang, created_at: entry.at, told_at: null, came_back_at: null, mine: true }]
+            : [];
+        })
+      : [];
+    const into = mergeTargets(demoMerges);
+    const all: ShownCallback[] = [];
+    for (const callback of [...data.callbacks, ...local]) {
+      const change = callbackChanges.get(callback.id);
+      if (change === "removed") continue;
+      all.push({ ...callback, ...(change ?? {}), item_id: into.get(callback.item_id) ?? callback.item_id });
+    }
+    return callbacksByItem(all, data.at) as Map<string, ShownCallback[]>;
+  }, [data, effectiveItems, demoLocal, demoMerges, callbackChanges, shop.isDemo]);
+
+  /** Customers still waiting to hear, for items not stocked yet. */
+  const waiting = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [itemId, list] of callbacks) {
+      if (stockedInfo.has(itemId)) continue;
+      const count = list.filter((callback) => !callback.told_at).length;
+      if (count > 0) map.set(itemId, count);
+    }
+    return map;
+  }, [callbacks, stockedInfo]);
+
+  function changeCallback(id: string, change: CallbackChange) {
+    setCallbackChanges((prev) => new Map(prev).set(id, change));
+  }
+
+  function dropChange(id: string) {
+    setCallbackChanges((prev) => {
+      const next = new Map(prev);
+      next.delete(id);
+      return next;
+    });
+  }
+
+  /** Told, or came back. The sample café keeps it in memory; a real shop saves it. Resolves false when it failed. */
+  async function markCallback(callback: ShownCallback, cameBack: boolean | null): Promise<boolean> {
+    const now = new Date().toISOString();
+    const told_at = callback.told_at ?? now;
+    const came_back_at = cameBack === null ? callback.came_back_at : cameBack ? (callback.came_back_at ?? now) : null;
+    changeCallback(callback.id, { told_at, came_back_at });
+    if (shop.isDemo) return true;
+    const { error: rpcError } = await backend().rpc("set_callback", { p_id: callback.id, p_told: true, p_came_back: Boolean(came_back_at) });
+    if (rpcError) {
+      dropChange(callback.id);
+      return false;
+    }
+    if (await load()) dropChange(callback.id);
+    return true;
+  }
+
+  async function removeCallback(callback: ShownCallback): Promise<boolean> {
+    changeCallback(callback.id, "removed");
+    if (shop.isDemo) {
+      if (callback.id.startsWith("local:")) removeDemoCallback(callback.id.slice(6));
+      return true;
+    }
+    const { error: deleteError } = await backend().from("callbacks").delete().eq("id", callback.id);
+    if (deleteError) {
+      dropChange(callback.id);
+      return false;
+    }
+    if (await load()) dropChange(callback.id);
+    return true;
+  }
 
   /** Stocked items are out of "stock these first": the finding, the briefing and the supplier list. */
   const openLines = useMemo(() => (report ? report.lines.filter((line) => !stockedInfo.has(line.item.id)) : []), [report, stockedInfo]);
@@ -450,7 +563,21 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
         </section>
       )}
 
-      {hasStocked && <ProofPanel entries={proofEntries} truncated={truncated} onUnstock={canToggle ? toggleStocked : undefined} />}
+      {hasStocked && (
+        <ProofPanel
+          entries={proofEntries}
+          truncated={truncated}
+          onUnstock={canToggle ? toggleStocked : undefined}
+          callbacks={callbacks}
+          callbackActions={{
+            shopName: shop.name,
+            isDemo: shop.isDemo,
+            onTell: (callback) => markCallback(callback, null),
+            onCameBack: (callback, on) => markCallback(callback, on),
+            onRemove: removeCallback,
+          }}
+        />
+      )}
 
       {report && report.asks === 0 && report.asksBefore === 0 ? (
         <section className="panel onboarding-panel" aria-labelledby="onboarding-title">
@@ -476,7 +603,7 @@ function WeekBody({ shop, role }: { shop: ReportShop; role: "owner" | "manager" 
               <h2 id="stock-title">{t.stock.title}</h2>
               <span className="panel-meta">{t.stock.meta}</span>
             </div>
-            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stocked={stockedInfo} onToggleStocked={canToggle ? toggleStocked : undefined} onPrice={setPrice} onMerge={canMerge && (effectiveItems?.length ?? 0) > 1 ? setMergingId : undefined} /> : <LoadingRows rows={6} />}
+            {report ? <StockList lines={report.lines} currency={shop.currency} canEdit={canEdit} margin={margin} stocked={stockedInfo} onToggleStocked={canToggle ? toggleStocked : undefined} onPrice={setPrice} onMerge={canMerge && (effectiveItems?.length ?? 0) > 1 ? setMergingId : undefined} waiting={waiting} /> : <LoadingRows rows={6} />}
           </section>
 
           <div className="side-column">

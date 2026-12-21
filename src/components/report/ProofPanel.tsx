@@ -4,6 +4,7 @@ import type { ReportItem } from "@/lib/report";
 import { dateIn } from "@/lib/i18n";
 import { useLang } from "@/components/i18n/useLang";
 import { STRINGS, itemName } from "./strings";
+import { CallbackList, type ShownCallback } from "./CallbackList";
 
 /** One stocked item: when it was stocked and what requests did before and since. */
 export type ProofEntry = {
@@ -20,6 +21,10 @@ type Props = {
   truncated: boolean;
   /** Owners, managers and the demo can unmark an item here. */
   onUnstock?: (itemId: string) => void;
+  /** Customers waiting to hear, by item id. */
+  callbacks?: ReadonlyMap<string, ShownCallback[]>;
+  /** What the callback lists need besides their rows. */
+  callbackActions?: Omit<React.ComponentProps<typeof CallbackList>, "item" | "callbacks">;
 };
 
 const STATUS_ORDER: Record<StockProof["status"], number> = { working: 0, "still-asked": 1, "no-baseline": 2, measuring: 3 };
@@ -41,7 +46,7 @@ function sortEntries(entries: ProofEntry[]): ProofEntry[] {
 }
 
 /** "Since you stocked": measured before-and-after for every stocked item. Evidence, not a projection. */
-export function ProofPanel({ entries, truncated, onUnstock }: Props) {
+export function ProofPanel({ entries, truncated, onUnstock, callbacks, callbackActions }: Props) {
   const { lang } = useLang();
   const t = STRINGS[lang].proof;
   if (entries.length === 0) return null;
@@ -98,6 +103,9 @@ export function ProofPanel({ entries, truncated, onUnstock }: Props) {
                   </button>
                 )}
               </div>
+              {callbackActions && (callbacks?.get(entry.item.id)?.length ?? 0) > 0 && (
+                <CallbackList item={entry.item} callbacks={callbacks?.get(entry.item.id) ?? []} {...callbackActions} />
+              )}
             </li>
           );
         })}
