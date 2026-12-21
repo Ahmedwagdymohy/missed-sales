@@ -6,6 +6,7 @@ Evidence and raw material for the article. Newest entry first.
 
 | Date | What the skill was used for |
 |---|---|
+| 2026-12-21 | First three (F1, F2, F3, U1) on `feat/f1-f2-f3-u1`: no AWS commands run and nothing deployed. The Agent Toolkit documentation tools were not available in this session, so the migration follows the conventions the skill set on 2026-12-11 and 2026-12-14 (security definer, empty search_path, grants per role) |
 | 2026-12-11 | `integration-aws.md`: how to connect Amazon Bedrock with `aws amplifygen3 integration connect bedrock`, and which env vars (`BEDROCK_REGION`, `BEDROCK_MODEL_ID`) the server reads |
 | 2026-12-11 | `backend-auth-signup-email.md`, `backend-page-with-login.md`: email and password sign-up for owners, session in token mode, verification off by default |
 | 2026-12-11 | `backend-sdk-admin.md`, `backend-sdk-server.md`: the service-role client in API routes, which bypasses RLS, so the counter page can write without an account |
@@ -20,6 +21,10 @@ Evidence and raw material for the article. Newest entry first.
 
 | Date | Decision | Reason |
 |---|---|---|
+| 2026-12-21 | "AI grouping: on" means Bedrock answered the last call on that server, not that a model id is configured. `POST /api/asks` returns `aiOn`; `GET /api/status` reuses the last call or sends one tiny check at most every 10 minutes per instance | The live app has a model configured and Bedrock refuses every call. A configured-is-on flag would have kept the false claim; only a real answer counts |
+| 2026-12-21 | Starter dictionary (`src/lib/starter-items.ts`): about 25 hand-written items per shop kind, with English, Arabic, Franco-Arabic, French and Spanish words, offered at shop creation and saved through an owner/manager-only `add_starter_items` RPC | Browsers can't insert items (known words are server-only), and a hand list is honest, free and works with Bedrock off. Tests forbid brand names and any word shared by two items of one kind |
+| 2026-12-21 | Merge items in one transaction (`merge_items`), with a 10-second Undo through `unmerge_items` from the snapshot the merge returns; the sample café merges in memory per visitor (`mergeLines`) | The safety net for every grouping mistake. A snapshot-based undo needs no new table; the demo stays shared and untouched |
+| 2026-12-21 | The landing page renders the sample café's week on the server (`/` is now dynamic), with a 2.5 s timeout that falls back to the old browser fetch. The hero summary is computed once on the server and sent as figures, not recomputed in the browser | First paint shows real money, not "EGP 0". Recomputing in the browser would use the visitor's time zone and could disagree with the server HTML |
 | 2026-12-14 | "Stocked" lives in the database (set only by `set_item_stocked`, which stamps `now()`), and each stocked item shows requests a week before vs since. "Recovered" money counts only the measured drop | The rules ask for proof the app helps. A projection isn't proof; a before/after on the shop's own requests is, and the stamp can't be backdated to fake it |
 | 2026-12-14 | Counter Undo for 2 minutes: deletes the request (and an item it created) by its random client key; a queued request is dropped locally only when offline | Mis-taps otherwise stay in the owner's numbers. When online, a timed-out send may have reached the server, so undo waits for the server to agree |
 | 2026-12-14 | Team roles (owner, manager, staff) by one-time invite link, enforced by row-level security; requests from a signed-in member are tagged to them | The local auth stack doesn't verify email, so matching by email would let anyone claim a manager's address. Possession of a 64-hex link, like the counter link, is the authority |
@@ -51,6 +56,9 @@ Evidence and raw material for the article. Newest entry first.
 
 ## Aha moments and problems
 
+- 2026-12-21: "Is AI on?" has two answers: configured and working. `aiAvailable()` only checked env vars, so on the live app it said yes while Bedrock refused every call. Grouping fell back quietly, and the landing copy kept promising Bedrock. The honest flag tracks the last real answer.
+- 2026-12-21: Words alone can cross scripts without AI if someone writes them down once. "كرواسون لوز", "krwason loz" and "croissant aux amandes" are three known words of one starter item, so the existing known-word step joins them with no model at all.
+- 2026-12-21: The `aws amplifygen3` CLI extension isn't installed on this machine, so the first-three screenshots used a throwaway local stand-in (Postgres 15 with all five migrations, PostgREST in Docker, a small gateway). The new SQL was exercised there as owner, staff, stranger and anon. Nothing touched the live database.
 - 2026-12-14: A `stable` security-definer function used in an RLS policy runs on the statement's snapshot, so it can't see a row the same statement inserts. Sign-up's `insert … returning` on shops failed until the policy also checked `owner_id = auth.uid()` directly.
 - 2026-12-14: SQL applied by hand with `local db query` isn't visible to the Data API until `notify pgrst, 'reload schema'` (PGRST202). `migration apply` does this itself.
 - 2026-12-14 (open): staff can technically read item prices through the Data API; hiding money from staff is UI-only. Undo leaves a misheard phrase in the item's learned words. Unmarking "stocked" restarts its proof with no confirm. Bedrock still refuses every model in eu-north-1, so invoice photos and meaning-based grouping wait.
