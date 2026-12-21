@@ -6,6 +6,7 @@ Evidence and raw material for the article. Newest entry first.
 
 | Date | What the skill was used for |
 |---|---|
+| 2026-12-21 | Next three (U4 + U2, callback on restock, report v2) on `feat/u4-u2-callback-report-v2`: no AWS commands run and nothing deployed. The Agent Toolkit documentation tools were not available in this session either. The `callbacks` migration follows the skill's conventions from 2026-12-11 and 2026-12-14 (grants per role, RLS and policies in the migration, security definer with an empty search_path); the schema-reload lesson of 2026-12-14 (PGRST205 until `notify pgrst, 'reload schema'`) came up again on the local stand-in |
 | 2026-12-21 | First three (F1, F2, F3, U1) on `feat/f1-f2-f3-u1`: no AWS commands run and nothing deployed. The Agent Toolkit documentation tools were not available in this session, so the migration follows the conventions the skill set on 2026-12-11 and 2026-12-14 (security definer, empty search_path, grants per role) |
 | 2026-12-11 | `integration-aws.md`: how to connect Amazon Bedrock with `aws amplifygen3 integration connect bedrock`, and which env vars (`BEDROCK_REGION`, `BEDROCK_MODEL_ID`) the server reads |
 | 2026-12-11 | `backend-auth-signup-email.md`, `backend-page-with-login.md`: email and password sign-up for owners, session in token mode, verification off by default |
@@ -21,6 +22,12 @@ Evidence and raw material for the article. Newest entry first.
 
 | Date | Decision | Reason |
 |---|---|---|
+| 2026-12-21 | "Tell me when it's back": a `callbacks` row points at the request it was given with (`ask_id`), not at an item; the item is read through the request | Merge, unmerge and Undo then carry or delete the callback with no extra code, and no applied migration had to change |
+| 2026-12-21 | The callback message goes out through a `wa.me` link the owner taps; the app records "told" on the tap. No WhatsApp Business API, SMS or email | Free, nothing to verify with Meta, no webhook, no uptime risk during judging. The cost is that it is one tap per customer, not automatic |
+| 2026-12-21 | Phone numbers: only through the counter's server route, for a request that phone recorded in the last 30 minutes; owner and manager only; hidden after 30 days and deleted by `shop_callbacks` on read and by the hourly demo refresh for every shop; never in the CSV or the share card; never stored for the sample café, which shows invented numbers and keeps a visitor's made-up one in their own browser | Personal data with a short life and one purpose. Gen 3 has no cron, so expiry rides on reads and on the refresh that already runs |
+| 2026-12-21 | Report v2: on a phone the lost figure, a profit range and one primary action come first, the rest sits under "More", and stock lines start collapsed. Desktop keeps its layout | A Sunday check on a phone should show the money and the first thing to order without scrolling. The range (25–50% margin, rounded) replaces false precision |
+| 2026-12-21 | "Remind me every Sunday" is an `.ics` file made in the browser, not a server route | No cron, no email, no data read: the phone's calendar does the scheduling |
+| 2026-12-21 | Sign-up guesses the currency from the browser's time zone first, then each preferred language, and says what it guessed | An Egyptian browser set to English reports `en-US` but `Africa/Cairo`; the old guess (first language only) gave USD |
 | 2026-12-21 | "AI grouping: on" means Bedrock answered the last call on that server, not that a model id is configured. `POST /api/asks` returns `aiOn`; `GET /api/status` reuses the last call or sends one tiny check at most every 10 minutes per instance | The live app has a model configured and Bedrock refuses every call. A configured-is-on flag would have kept the false claim; only a real answer counts |
 | 2026-12-21 | Starter dictionary (`src/lib/starter-items.ts`): about 25 hand-written items per shop kind, with English, Arabic, Franco-Arabic, French and Spanish words, offered at shop creation and saved through an owner/manager-only `add_starter_items` RPC | Browsers can't insert items (known words are server-only), and a hand list is honest, free and works with Bedrock off. Tests forbid brand names and any word shared by two items of one kind |
 | 2026-12-21 | Merge items in one transaction (`merge_items`), with a 10-second Undo through `unmerge_items` from the snapshot the merge returns; the sample café merges in memory per visitor (`mergeLines`) | The safety net for every grouping mistake. A snapshot-based undo needs no new table; the demo stays shared and untouched |
@@ -56,6 +63,8 @@ Evidence and raw material for the article. Newest entry first.
 
 ## Aha moments and problems
 
+- 2026-12-21: The counter's result moved into a toast, and the first screenshot at 360 px scrolled sideways: a text input inside a grid sizes the grid track to its own default width, even with `min-width: 0` on the input. `grid-template-columns: minmax(0, 1fr)` on the form fixed it. Only a screenshot showed it; every test passed.
+- 2026-12-21: A new table is invisible to the Data API until the schema reloads (PGRST205 on the local stand-in), the same lesson as PGRST202 on 2026-12-14. `migration apply` reloads it; anything applied by hand needs `notify pgrst, 'reload schema'`.
 - 2026-12-21: "Is AI on?" has two answers: configured and working. `aiAvailable()` only checked env vars, so on the live app it said yes while Bedrock refused every call. Grouping fell back quietly, and the landing copy kept promising Bedrock. The honest flag tracks the last real answer.
 - 2026-12-21: Words alone can cross scripts without AI if someone writes them down once. "كرواسون لوز", "krwason loz" and "croissant aux amandes" are three known words of one starter item, so the existing known-word step joins them with no model at all.
 - 2026-12-21: The `aws amplifygen3` CLI extension isn't installed on this machine, so the first-three screenshots used a throwaway local stand-in (Postgres 15 with all five migrations, PostgREST in Docker, a small gateway). The new SQL was exercised there as owner, staff, stranger and anon. Nothing touched the live database.
@@ -67,7 +76,7 @@ Evidence and raw material for the article. Newest entry first.
 - 2026-12-11: A voice transcript can be longer than the input's maxLength, because code-set values skip it. The queue wrote it, then its own reader dropped it as invalid: a request shown as "saved" silently vanished. `enqueue` now refuses anything `readQueue` would drop, and the counter caps the words first.
 - 2026-12-11 (open): one request the server always rejects with a 5xx holds up the queue behind it until the 24-hour give-up; and dropping a duplicate's orphan item is check-then-delete, not one statement.
 - 2026-12-11: The first draft told owners to "leave X off the next order" when nobody asked for it this week. But this app counts requests the shop *turned away*: zero asks usually means the owner stocked it and it is selling. The line became "No one was turned away for X this week… If you stocked it, that worked."
-- 2026-12-11 (open): the briefing route rate-limits on the right-most `x-forwarded-for` hop and the asks route on the left-most. Check which hop Amplify Hosting appends before deploying, and make both routes agree.
+- 2026-12-11 (closed 2026-12-21): the briefing route rate-limited on the right-most `x-forwarded-for` hop and the asks route on the left-most. Both (and the new callbacks route) now use one `clientIp()`: CloudFront's viewer address, then `x-real-ip`, then the right-most hop; tests pin the order. Still to confirm on preview: which of these headers Amplify Hosting actually sends.
 - 2026-12-11: "Typed when inactive, typing when active" looked right in the spec, but the first activation erased a finished word and retyped it. The field now waits empty after hydration until its step is first reached; the server render still shows the whole word.
 - 2026-12-11: Automated checks said all twelve chips had landed inside their cards, but the screenshot showed empty cards: the cards were painted over the chips. A position check is not a visibility check; the test now asks the browser which element is on top at each chip's centre.
 - 2026-12-11: A goldfish reviewer with no context spotted what we had stopped seeing: every new item got an Arabic name from the AI, so a London café would send Arabic to its supplier. One deterministic rule fixed it: keep the Arabic name only if the words or the shop's other items are Arabic.
@@ -84,4 +93,14 @@ Evidence and raw material for the article. Newest entry first.
 
 ## Running costs
 
-_Nothing deployed yet._ Plan: Amplify Gen 3 free plan only, never upgraded. Bedrock is called once per new word per shop, with at most 120 output tokens per call.
+Updated 2026-12-21. Live since 2026-12-11 on Amplify Gen 3 (the `amplify` profile's project, eu-north-1), free plan, never upgraded.
+
+| What runs | Cost driver | Now |
+|---|---|---|
+| Next.js hosting (`/`, the counter, the owner's week, four API routes) | Requests and build minutes | Within the free plan |
+| Managed Postgres (shops, items, requests, team, callbacks) | Storage and queries. A busy shop adds about 3,000 request rows a month, well under 1 MB | Within the free plan |
+| Auth (email and password) | Monthly active users | Within the free plan |
+| Amazon Bedrock (Nova Lite) | One call per new word per shop (at most 120 output tokens), one briefing rewording per week view (cached an hour, at most 60 calls per 10 minutes), and the status check (one 2-token call per instance at most every 10 minutes) | **0 calls**: Bedrock refuses every call on this account, so nothing is billed |
+| WhatsApp messages, Sunday reminders | `wa.me` links the owner taps; an `.ics` file the phone's calendar runs | Nothing: no API, no SMS, email or scheduled job |
+
+Not checked from these sessions: the billed amount itself (no AWS command was run). Read it in AWS Settings > Billing and the Billing and Cost Management console before quoting a figure in the article.

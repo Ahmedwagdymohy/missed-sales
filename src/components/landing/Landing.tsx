@@ -161,7 +161,7 @@ export function Landing({ initialWeek = null }: { initialWeek?: HeroWeek | null 
 
 function TryIt({ items, onRecorded }: { items: ReturnType<typeof useDemoWeek>["items"]; onRecorded: () => void }) {
   const { lang } = useLang();
-  const [said, setSaid] = useState("oatly");
+  const [said, setSaid] = useState("halib shofan");
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle");
   const [message, setMessage] = useState("");
   const [savedMatch, setSavedMatch] = useState<{ by: GroupedBy; aiOn: boolean } | null>(null);

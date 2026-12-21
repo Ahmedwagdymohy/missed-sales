@@ -37,8 +37,8 @@ export const MARQUEE_ROWS: readonly (readonly Ask[])[] = [
     { said: "ibuprofeno", lang: "es", language: "Spanish", item: "Ibuprofen" },
     { said: "şekersiz sakız", lang: "tr", language: "Turkish", item: "Sugar-free gum" },
     { said: "ओट मिल्क", lang: "hi", language: "Hindi", item: "Oat milk" },
-    { said: "cargador iPhone", lang: "es", language: "Spanish", item: "Phone charger" },
-    { said: "panadol", lang: "en", language: "Brand name", item: "Paracetamol" },
+    { said: "cargador de móvil", lang: "es", language: "Spanish", item: "Phone charger" },
+    { said: "paracétamol", lang: "fr", language: "French", item: "Paracetamol" },
   ],
 ];
 
@@ -47,7 +47,7 @@ export const COLLAPSE_GROUPS: readonly { item: string; asks: readonly Ask[] }[] 
   {
     item: "Oat milk",
     asks: [
-      { said: "oatly", lang: "en", language: "Brand name", item: "Oat milk" },
+      { said: "halib shofan", lang: "ar-Latn", language: "Franco-Arabic", item: "Oat milk" },
       { said: "حليب شوفان", lang: "ar", language: "Arabic", item: "Oat milk" },
       { said: "leche de avena", lang: "es", language: "Spanish", item: "Oat milk" },
       { said: "ओट मिल्क", lang: "hi", language: "Hindi", item: "Oat milk" },
@@ -56,7 +56,7 @@ export const COLLAPSE_GROUPS: readonly { item: string; asks: readonly Ask[] }[] 
   {
     item: "Paracetamol",
     asks: [
-      { said: "panadol", lang: "en", language: "Brand name", item: "Paracetamol" },
+      { said: "paracétamol", lang: "fr", language: "French", item: "Paracetamol" },
       { said: "باراسيتامول", lang: "ar", language: "Arabic", item: "Paracetamol" },
       { said: "पैरासिटामोल", lang: "hi", language: "Hindi", item: "Paracetamol" },
       { said: "paracetamol 500", lang: "en", language: "English", item: "Paracetamol" },
@@ -65,7 +65,7 @@ export const COLLAPSE_GROUPS: readonly { item: string; asks: readonly Ask[] }[] 
   {
     item: "Phone charger",
     asks: [
-      { said: "iphone cable", lang: "en", language: "English", item: "Phone charger" },
+      { said: "phone cable", lang: "en", language: "English", item: "Phone charger" },
       { said: "شاحن", lang: "ar", language: "Arabic", item: "Phone charger" },
       { said: "cargador", lang: "es", language: "Spanish", item: "Phone charger" },
       { said: "şarj kablosu", lang: "tr", language: "Turkish", item: "Phone charger" },

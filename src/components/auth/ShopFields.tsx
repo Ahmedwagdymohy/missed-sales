@@ -1,7 +1,7 @@
 "use client";
 import { useState, useSyncExternalStore } from "react";
 import { backend } from "@/lib/backend";
-import { CURRENCIES, guessCurrency } from "@/lib/currency";
+import { CURRENCIES, guessCurrencyFrom, type CurrencyGuess } from "@/lib/currency";
 import { isStarterKind, starterRows } from "@/lib/starter-items";
 import { Field } from "./Field";
 
@@ -50,8 +50,23 @@ function noSubscribe() {
   return () => {};
 }
 
+/** The currency guess from this browser's time zone and languages, as "CODE|source". */
+function browserGuess(): string {
+  let zone: string | undefined;
+  try {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    zone = undefined;
+  }
+  const languages = navigator.languages?.length ? navigator.languages : [navigator.language];
+  const { currency, from } = guessCurrencyFrom(languages, zone);
+  return `${currency}|${from}`;
+}
+
 export function ShopFields({ errors, defaults }: { errors: Partial<Record<string, string>>; defaults?: { name?: string; kind?: string } }) {
-  const guess = useSyncExternalStore(noSubscribe, () => guessCurrency(navigator.language), () => "USD");
+  // A string, so the snapshot is stable between renders: "EGP|zone".
+  const guessed = useSyncExternalStore(noSubscribe, browserGuess, () => "USD|none");
+  const [guess, guessFrom] = guessed.split("|") as [string, CurrencyGuess["from"]];
   const initialKind = KINDS.some(([value]) => value === defaults?.kind) ? (defaults?.kind as string) : "cafe";
   const [kind, setKind] = useState(initialKind);
   return (
@@ -72,8 +87,8 @@ export function ShopFields({ errors, defaults }: { errors: Partial<Record<string
         <Field id="area" label="Area (optional)" error={errors.area}>
           <input id="area" name="area" className="input" maxLength={80} placeholder="Neighbourhood, city" />
         </Field>
-        <Field id="currency" label="Currency" error={errors.currency}>
-          <select key={guess} id="currency" name="currency" className="input" defaultValue={guess} aria-invalid={Boolean(errors.currency) || undefined} aria-describedby={errors.currency ? "currency-error" : undefined}>
+        <Field id="currency" label="Currency" error={errors.currency} hint={guessFrom === "none" ? undefined : `We guessed ${guess} from your ${guessFrom === "zone" ? "phone's time zone" : "browser's language"}. Change it if that's wrong.`}>
+          <select key={guess} id="currency" name="currency" className="input" defaultValue={guess} aria-invalid={Boolean(errors.currency) || undefined} aria-describedby={errors.currency ? "currency-error" : guessFrom === "none" ? undefined : "currency-hint"}>
             {CURRENCIES.map(({ code, label }) => (
               <option key={code} value={code}>
                 {code} — {label}

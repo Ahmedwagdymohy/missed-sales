@@ -124,7 +124,7 @@ export function TypedText({ text, play, blank = false }: { text: string; play: b
   );
 }
 
-const HEARD = ["oatly", "oat milk", "oat latte"] as const;
+const HEARD = ["oat milk", "oat latte", "halib shofan"] as const;
 const TYPED = "حليب شوفان";
 
 /**

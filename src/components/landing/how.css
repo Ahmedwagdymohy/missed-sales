@@ -85,4 +85,10 @@
   .how .how-track { padding-left: 0; }
   .how .how-rail, .how .how-dot { display: none; }
   .how-stage .how-bar { display: block; }
+  /* No black band (fix list item 4): on a phone the pinned stage sits on the page's own ground with a hairline
+     under it, and the steps are shorter, so the pin lasts about one screen instead of three. */
+  .how .how-stage { background: var(--ground); border-block-end: 1px solid var(--border); min-height: 0; padding: 10px 12px 14px; }
+  .how .how-step { min-height: 40svh; }
+  .how-stage .how-bar { background: var(--border); }
+  .how-stage .how-bar-fill { background: var(--hue); }
 }

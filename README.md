@@ -68,6 +68,22 @@ npm run lint
 npm run build
 ```
 
+## Reliability
+
+182 automated tests, all passing, run with `npm test` (Node's built-in test runner, no network, no database). What they cover:
+
+- Matching and grouping: how "oat milk", "halib shofan" and a typo land on the same item; merging and unmerging items.
+- The offline queue at the counter: a request saved on the phone sends once, in order, and is never counted twice when the connection comes back.
+- The owner's week: counts, trends, lost revenue as a range, the written briefing in English and Arabic, and the "asking for it again" alert.
+- Proof that stocking worked: before and after counts once an item is marked stocked.
+- Callbacks on restock: phone number cleaning, masking, the WhatsApp message, and the 30-day expiry.
+- Small pieces that break quietly: currency guess, number and date formats, the Sunday calendar reminder file, the client address used for rate limits, Arabic plural forms.
+
+What the tests do not cover, and how it is checked instead:
+
+- Access rules live in the database. Every table has row level security; staff, managers, owners and strangers were checked by hand against a local Postgres before each new migration.
+- Screens are checked by eye in a browser at phone width (360 px) and desktop width (1440 px), in English and Arabic.
+
 ## Deploy
 
 ```bash

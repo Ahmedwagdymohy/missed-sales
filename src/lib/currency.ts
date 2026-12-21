@@ -37,3 +37,37 @@ export function guessCurrency(locale: string): string {
   } catch {}
   return (region && REGION_CURRENCY[region]) || "USD";
 }
+
+/** Time zones of the regions above. A browser set to English in Cairo still says Africa/Cairo. */
+export const ZONE_REGION: Readonly<Record<string, string>> = {
+  "Africa/Cairo": "EG", "Asia/Riyadh": "SA", "Asia/Dubai": "AE", "Asia/Qatar": "QA", "Africa/Casablanca": "MA",
+  "Europe/Istanbul": "TR", "Asia/Kolkata": "IN", "Asia/Calcutta": "IN", "Asia/Karachi": "PK", "Africa/Lagos": "NG",
+  "Africa/Nairobi": "KE", "Africa/Johannesburg": "ZA", "America/Mexico_City": "MX", "America/Sao_Paulo": "BR",
+  "America/Toronto": "CA", "America/Vancouver": "CA", "America/Edmonton": "CA", "America/Winnipeg": "CA", "America/Halifax": "CA",
+  "Australia/Sydney": "AU", "Australia/Melbourne": "AU", "Australia/Brisbane": "AU", "Australia/Perth": "AU", "Australia/Adelaide": "AU",
+  "Europe/London": "GB", "Europe/Dublin": "IE", "Europe/Berlin": "DE", "Europe/Paris": "FR", "Europe/Madrid": "ES", "Europe/Rome": "IT",
+  "Europe/Amsterdam": "NL", "Europe/Lisbon": "PT", "Europe/Brussels": "BE", "Europe/Vienna": "AT", "Europe/Helsinki": "FI", "Europe/Athens": "GR",
+  "America/New_York": "US", "America/Chicago": "US", "America/Denver": "US", "America/Los_Angeles": "US", "America/Phoenix": "US",
+  "America/Anchorage": "US", "Pacific/Honolulu": "US",
+};
+
+export type CurrencyGuess = { currency: string; from: "zone" | "language" | "none" };
+
+/**
+ * A shop's currency from the browser: its time zone first (where the phone is), then each preferred language's
+ * region in order ("en-US, ar-EG" finds USD, "ar, ar-EG" finds EGP). USD when nothing says, marked as no guess.
+ */
+export function guessCurrencyFrom(languages: readonly string[], timeZone: string | undefined): CurrencyGuess {
+  const fromZone = timeZone ? ZONE_REGION[timeZone] : undefined;
+  if (fromZone && REGION_CURRENCY[fromZone]) return { currency: REGION_CURRENCY[fromZone], from: "zone" };
+  for (const language of languages) {
+    let region: string | undefined;
+    try {
+      region = new Intl.Locale(language).region;
+    } catch {
+      region = undefined;
+    }
+    if (region && REGION_CURRENCY[region]) return { currency: REGION_CURRENCY[region], from: "language" };
+  }
+  return { currency: "USD", from: "none" };
+}
