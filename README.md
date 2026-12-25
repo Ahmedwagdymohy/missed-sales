@@ -7,9 +7,10 @@ Staff at a café, pharmacy or corner-shop counter type every "sorry, we don't ha
 Built for the AWS "Amplify your Ideas" competition, category **Commercial potential**.
 
 - Live app: https://missed-sales.amplify.app
-- Demo video: _added after recording_
-- Article: _added after publishing_
+- Article: [Missed Sales on AWS Builder Center](https://builder.aws.com/project/3Nm2mD1gLMi6zfvVGtqzUs0gg2L/missed-sales)
 - AWS Agent Toolkit proof: [docs/agent-toolkit-proof.md](docs/agent-toolkit-proof.md)
+
+**AI grouping is off on the live app today (checked 2026-12-25).** The Amazon Bedrock step is built and connected, but the AWS account's Bedrock quota is zero, so calls are refused. The app says so on screen and groups with remembered words, close spelling and owner merges instead.
 
 ## Try it without an account
 
@@ -91,6 +92,12 @@ aws amplifygen3 deploy            # preview (the default environment)
 ```
 
 The build settings live in the `deploy` block of `amplify.jsonc`.
+
+## What it costs to run
+
+The app is built for Amplify's free Basic plan: hosting, Postgres and sign-in. Preview and production together used 4.02 BCU-hours of database compute from 1 to 25 December 2026. Bedrock has cost nothing, because no call has been accepted. WhatsApp messages and Sunday reminders use a link and a calendar file, not a paid API.
+
+On the free plan, Amplify pauses a backend that nobody has used for 7 days. `aws amplifygen3 backend resume` brings it back.
 
 ## Project layout
 

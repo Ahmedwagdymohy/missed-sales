@@ -6,6 +6,7 @@ Evidence and raw material for the article. Newest entry first.
 
 | Date | What the skill was used for |
 |---|---|
+| 2026-12-25 | Deployed production with `aws amplifygen3 deploy --env production` (deployment `1zk378bsrg`): 3 pending migrations applied, built in 18 s. `backend-environments.md` for the 7-day pause on the free plan; `app get` for database usage |
 | 2026-12-21 | Next three (U4 + U2, callback on restock, report v2) on `feat/u4-u2-callback-report-v2`: no AWS commands run and nothing deployed. The Agent Toolkit documentation tools were not available in this session either. The `callbacks` migration follows the skill's conventions from 2026-12-11 and 2026-12-14 (grants per role, RLS and policies in the migration, security definer with an empty search_path); the schema-reload lesson of 2026-12-14 (PGRST205 until `notify pgrst, 'reload schema'`) came up again on the local stand-in |
 | 2026-12-21 | First three (F1, F2, F3, U1) on `feat/f1-f2-f3-u1`: no AWS commands run and nothing deployed. The Agent Toolkit documentation tools were not available in this session, so the migration follows the conventions the skill set on 2026-12-11 and 2026-12-14 (security definer, empty search_path, grants per role) |
 | 2026-12-11 | `integration-aws.md`: how to connect Amazon Bedrock with `aws amplifygen3 integration connect bedrock`, and which env vars (`BEDROCK_REGION`, `BEDROCK_MODEL_ID`) the server reads |
@@ -63,6 +64,7 @@ Evidence and raw material for the article. Newest entry first.
 
 ## Aha moments and problems
 
+- 2026-12-25: Production had been on the 12 December build while preview had everything since, so the public site lacked the honest AI status, merging and callbacks. After the deploy, one request was recorded on the live counter, seen on the owner's page and undone. Bedrock still answers "Operation not allowed". The deploy's security lint did not run (no database image on the build machine).
 - 2026-12-21: The counter's result moved into a toast, and the first screenshot at 360 px scrolled sideways: a text input inside a grid sizes the grid track to its own default width, even with `min-width: 0` on the input. `grid-template-columns: minmax(0, 1fr)` on the form fixed it. Only a screenshot showed it; every test passed.
 - 2026-12-21: A new table is invisible to the Data API until the schema reloads (PGRST205 on the local stand-in), the same lesson as PGRST202 on 2026-12-14. `migration apply` reloads it; anything applied by hand needs `notify pgrst, 'reload schema'`.
 - 2026-12-21: "Is AI on?" has two answers: configured and working. `aiAvailable()` only checked env vars, so on the live app it said yes while Bedrock refused every call. Grouping fell back quietly, and the landing copy kept promising Bedrock. The honest flag tracks the last real answer.
@@ -93,7 +95,7 @@ Evidence and raw material for the article. Newest entry first.
 
 ## Running costs
 
-Updated 2026-12-21. Live since 2026-12-11 on Amplify Gen 3 (the `amplify` profile's project, eu-north-1), free plan, never upgraded.
+Updated 2026-12-25: `app get` shows 4.02 BCU-hours this month for preview and production together. Live since 2026-12-11 on Amplify Gen 3 (the `amplify` profile's project, eu-north-1), free plan, never upgraded.
 
 | What runs | Cost driver | Now |
 |---|---|---|

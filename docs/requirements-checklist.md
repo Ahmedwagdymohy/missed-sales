@@ -25,20 +25,20 @@ Summary of [the rules](reference/competition-rules.md) and [overview](reference/
 ## App
 
 - [ ] Original, not published before
-- [ ] Built using the Amplify skill from the AWS Agent Toolkit, with proof
+- [x] Built using the Amplify skill from the AWS Agent Toolkit, with proof
 - [ ] Front end deployed on AWS Amplify, on the free tier
-- [ ] Public URL reachable by judges and the AI scoring system
+- [x] Public URL reachable by judges and the AI scoring system
 
 ## Repository
 
-- [ ] Public GitHub repo with the app code
-- [ ] README
-- [ ] OSI-approved open source license
+- [x] Public GitHub repo with the app code
+- [x] README
+- [x] OSI-approved open source license
 
 ## Demo video
 
-- [ ] Under 3 minutes, showing the app working
-- [ ] Says the competition name aloud
+- [x] Under 3 minutes, showing the app working
+- [x] Says the competition name aloud
 - [ ] Description **starts** with `#AWSAmplifyCompetition`
 - [ ] Public on YouTube, Vimeo, Facebook Video or Youku
 - [ ] No third-party trademarks, copyrighted music or material without permission

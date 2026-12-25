@@ -19,7 +19,7 @@ Missed Sales was built using the **AWS Agent Toolkit** (`aws-amplify` and `amazo
 
 ## 3. Amazon Bedrock Converse + Word-Memory Caching
 
-**Status on the live app (21 Dec 2026):** the Bedrock integration is wired and configured, but every call is currently refused ("Operation not allowed" for Nova Lite in eu-north-1). The app does not hide this: the counter says how each request was grouped, and the sample café's owner page shows "AI grouping: on / off" from `GET /api/status`, which reports whether Bedrock answered the last call. Until Bedrock answers, grouping runs on tiers 1 and 3 below, plus owner merges.
+**Status on the live app (checked 25 Dec 2026):** the Bedrock integration is wired and configured, but every call is currently refused ("Operation not allowed" for Nova Lite in eu-north-1). The app does not hide this: the counter says how each request was grouped, and the sample café's owner page shows "AI grouping: on / off" from `GET /api/status`, which reports whether Bedrock answered the last call. Until Bedrock answers, grouping runs on tiers 1 and 3 below, plus owner merges.
 
 In `src/lib/server/group.ts`, every counter request goes through a 3-tier pipeline:
 
@@ -34,3 +34,24 @@ Every newly recognized phrase is appended to `items.known_words`, so Bedrock is 
 - **Zero always-on compute**: Next.js App Router deployed via `@aws-amplifygen3/adapter-nextjs` with browser-direct Amplify Data API reads.
 - **Managed Postgres & Auth**: Provisioned on Amplify Gen 3's free tier.
 - **Bounded AI spend**: Word-memory caching (`known_words`) + `amazon.nova-lite-v1:0` keeps steady-state Bedrock token usage near zero.
+## 5. Installed skill and production deployment
+
+Read from the build machine on 25 Dec 2026:
+
+```text
+~/.claude/skills/aws-amplify/SKILL.md        name: aws-amplify, version: 3
+installed 2026-12-09 22:13, 100 files        aws-cli/2.43.2
+```
+
+Production deployment with `aws amplifygen3 deploy --env production`, the same day:
+
+```text
+DeploymentID 1zk378bsrg created in Environment production!
+  Migrations applied in 24s (3 applied, 3 skipped)
+  Built in 18s
+  Deployed in 8.0s
+Backend READY on branch production
+https://missed-sales.amplify.app answers 200
+```
+
+What each part of the skill was used for, by date: [build-log.md](build-log.md).
